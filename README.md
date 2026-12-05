@@ -10,10 +10,7 @@ in a Big Fuzz you love, save it, and bring it back on any track, whatever amp an
 around it. It can also save a whole pedalboard, one for the pedals before the amp and one for the
 pedals after it.
 
-![The Pedal Presets panel: a Big Fuzz's saved presets, a Gold Overdrive changed after loading a preset, and the boards after the amp](docs/screenshots.png)
-
-*Left to right: a pedal's saved presets, with the one it's on highlighted; a pedal changed after
-loading a preset, with its three choices; the boards saved for the pedals after the amp.*
+![Pedal Presets in its own window beside Paradise Guitar Studio 2 in LUNA](docs/paradisePedalPresets.png)
 
 Needs LUNA 3.1.2 or newer and Paradise Guitar Studio (version 1 or 2). Tested on macOS; not yet on
 Windows.
@@ -40,6 +37,11 @@ you select in LUNA.
 Pedal Presets opens as a panel beside the Timeline. The switch in its header moves it into its own
 window, which floats above LUNA's other pages. That's the way to use it with the standalone
 Paradise Guitar Studio, which fills LUNA's main window. LUNA remembers where you last had it.
+
+![The Pedal Presets panel: a Big Fuzz's saved presets, a Gold Overdrive changed after loading a preset, and the boards after the amp](docs/screenshots.png)
+
+*Left to right: a pedal's saved presets, with the one it's on highlighted; a pedal changed after
+loading a preset, with its three choices; the boards saved for the pedals after the amp.*
 
 **Pedal presets**
 
