@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Pedal Presets</title>
+  <style>
+    :root { color-scheme: dark; --accent: #F7C449; --bg: #161616; --card: #202020; --line: #2e2e2e; --dim: #8a8a8a; }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: #ddd; font: 13px -apple-system, Helvetica, sans-serif; display: flex; flex-direction: column; height: 100vh; }
+    header { padding: 8px 10px; background: #1d1d1d; border-bottom: 1px solid var(--line); }
+    header .title { font-weight: 600; color: var(--accent); }
+    header .title { display: flex; align-items: center; gap: 6px; }
+    #ver { color: #666; font-weight: 400; font-size: 11px; }
+    #reload { margin-left: auto; padding: 0 6px; font-size: 13px; background: none; border-color: #333; color: #888; }
+    header .where { color: var(--dim); margin-top: 2px; }
+    header select { font: inherit; background: #262626; color: #ddd; border: 1px solid #444; border-radius: 4px; margin-top: 4px; }
+    main { flex: 1; overflow: auto; padding: 6px 8px 10px; }
+    .note { color: var(--dim); padding: 10px 4px; line-height: 1.4; }
+    .note code { color: #bbb; }
+    h3 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--dim); margin: 12px 2px 4px; font-weight: 600; }
+    .amp { padding: 6px 8px; border: 1px dashed #3a3a3a; border-radius: 6px; color: #ccc; margin: 8px 0; }
+    .slot { background: var(--card); border: 1px solid var(--line); border-radius: 6px; margin: 4px 0; }
+    .slot.empty { background: none; border-style: dashed; color: #555; padding: 4px 8px; font-size: 12px; }
+    .slot.off .pname { color: var(--dim); }
+    .row { display: flex; align-items: center; gap: 6px; padding: 6px 8px; }
+    .num { font: 11px Menlo, monospace; color: #666; width: 12px; }
+    .pinfo { flex: 1; min-width: 0; }
+    .pname { font-weight: 600; }
+    .pstate { color: var(--dim); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .pstate .on { color: var(--accent); }
+    button { font: inherit; font-size: 12px; background: #2b2b2b; color: #ddd; border: 1px solid #444; border-radius: 4px; padding: 3px 8px; cursor: pointer; white-space: nowrap; }
+    button:hover { border-color: #666; }
+    button:disabled, button:disabled:hover { opacity: .35; cursor: default; border-color: #444; }
+    .trying { color: #bbb; font-size: 12px; line-height: 1.4; margin-top: 6px; }
+    button.primary { background: var(--accent); color: #000; border-color: var(--accent); }
+    button.open { border-color: var(--accent); color: var(--accent); }
+    button.danger { color: #f08a7e; }
+    .panel { border-top: 1px solid var(--line); padding: 6px 8px 8px; }
+    .list { margin: 0; padding: 0; list-style: none; }
+    .list li { border-radius: 4px; }
+    .list .item { display: flex; align-items: center; gap: 6px; padding: 4px 6px; cursor: pointer; }
+    .list .item:hover { background: #2a2a2a; }
+    .list li.current > .item { background: #3a3220; }
+    .list li.current .iname { color: var(--accent); }
+    .itext { flex: 1; min-width: 0; }
+    .iname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .nline { color: #888; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .details .notes { white-space: pre-wrap; color: #e6e6e6; margin-bottom: 4px; }
+    #rig textarea { font: 12px -apple-system, Helvetica, sans-serif; height: 54px; margin-top: 4px; }
+    .from { color: #777; font-size: 11px; }
+    .info { background: none; border: none; color: #888; padding: 0 4px; }
+    .details { padding: 2px 8px 8px 12px; color: #bbb; font-size: 12px; line-height: 1.45; }
+    .details .knobs { color: #ccc; }
+    .details .btns { display: flex; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
+    .bar { display: flex; gap: 6px; align-items: center; margin-top: 6px; flex-wrap: wrap; }
+    .hint { color: #777; font-size: 11px; }
+    input[type=text], textarea { font: inherit; background: #111; color: #eee; border: 1px solid #444; border-radius: 4px; padding: 4px 6px; width: 100%; }
+    textarea { height: 64px; resize: vertical; font: 11px Menlo, monospace; }
+    .save { margin-top: 6px; }
+    .slot > .bar.edited { margin: 0; padding: 0 8px 8px 26px; }
+    .slot > .save { margin: 0; padding: 0 8px 8px 26px; }
+    .sidehead { display: flex; align-items: center; gap: 6px; margin: 14px 2px 4px; }
+    .sidehead .stitle { flex: 1; min-width: 0; }
+    .sidehead h3 { margin: 0; }
+    .bstate { color: var(--dim); font-size: 12px; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .bstate .on { color: var(--accent); }
+    .boardcard { border-color: #3a3a3a; }
+    .boardcard > .bar.edited, .boardcard > .save { padding: 8px 8px 4px; }
+    .boardcard > .panel:first-child { border-top: none; }
+    .list li.unsaved { border: 1px dashed #444; margin-bottom: 4px; }
+    .list li.unsaved .iname { font-style: italic; }
+    .info.del { color: #c4c4c4; display: inline-flex; align-items: center; padding: 2px 4px; }
+    .info.del:hover { color: #fff; }
+    button.changes { border-color: var(--accent); color: var(--accent); background: #3a3220; }
+    button.changes.open { background: var(--accent); color: #000; }
+    button.changes.ask { display: block; margin-top: 4px; }
+    .confirm { margin: 2px 0 6px 6px; padding: 6px 8px; border: 1px solid #6b3a33; border-radius: 4px; background: #2a1d1b; color: #f0c8c0; font-size: 12px; }
+    .confirm .btns { display: flex; gap: 6px; margin-top: 6px; }
+    .empty-list { color: var(--dim); padding: 4px 2px; }
+    #msg { min-height: 16px; color: var(--accent); font-size: 12px; padding: 0 2px; overflow-wrap: anywhere; }
+    .nline.lacks { color: #d9a35b; }
+    footer { border-top: 1px solid var(--line); padding: 6px 8px 8px; background: #1b1b1b; }
+    footer summary { cursor: pointer; color: var(--dim); font-size: 12px; }
+    #shareChoose { margin-top: 6px; }
+    .sharelist { max-height: 30vh; overflow: auto; border: 1px solid var(--line); border-radius: 4px; padding: 4px 6px; margin-top: 4px; background: #181818; }
+    label.check { display: flex; align-items: center; gap: 6px; padding: 2px 0; font-size: 12px; cursor: pointer; min-width: 0; }
+    label.check input { accent-color: var(--accent); margin: 0; flex: none; }
+    label.check span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    label.check.group { font-weight: 600; color: #ccc; margin-top: 4px; }
+    label.check.item { padding-left: 18px; color: #bbb; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="title">Pedal Presets <span id="ver"></span><button id="reload" title="Reload this panel (after an update)">↻</button></div>
+    <div class="where" id="where">connecting...</div>
+    <select id="which" hidden></select>
+  </header>
+  <main id="rig"></main>
+  <footer>
+    <div id="msg"></div>
+    <details id="sharing">
+      <summary>Sharing</summary>
+      <div id="shareChoose"></div>
+      <textarea id="shareBox" placeholder="Copied text appears here. To add presets or boards someone shared with you, paste their text here and press Add."></textarea>
+      <div class="bar"><button id="addShared">Add what's pasted</button><span class="hint" id="count"></span></div>
+    </details>
+  </footer>
+  <script src="vendor/luna.global.js"></script>
+  <script src="logic.js"></script>
+  <script src="main.js"></script>
+</body>
+</html>

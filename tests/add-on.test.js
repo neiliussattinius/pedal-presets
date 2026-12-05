@@ -1,0 +1,376 @@
+// Runs against Luna.MockEngine: no LUNA needed. `npm test`.
+//
+// The mock engine does not know Paradise, so each test gives the inserted plugin the controls
+// Paradise v1 shows LUNA, by the names its factory presets use: slot selectors, power switches,
+// the amp, and the knobs of a few pedals on both sides. The values are made up for the tests.
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+
+// The SDK bundle the page itself loads (vendor/luna.global.js, Luna.MockEngine included), so the
+// tests run the code that ships and need nothing from UA beyond this folder.
+const Luna = new Function(`${readFileSync(new URL('../vendor/luna.global.js', import.meta.url), 'utf8')}\nreturn Luna;`)();
+
+globalThis.Luna = Luna; // logic.js is a classic script that reads the Luna global
+await import('../logic.js');
+const logic = globalThis.AddOnLogic;
+
+const PARADISE = 'uaudio_paradise_guitar_studio';
+
+const KNOBS = {
+  big_fuzz: { sustain: 6.7, tone: 4.5, volume: 5.7, tone_enable: 0 },
+  drip_spring_65_reverb: { bass: 5, mix: 3.5, tank: 1, treble: 6 },
+  trem_65: { intensity: 7, output: 0, shape: 1, speed: 4.2, stereo_mod: 0, sync: false },
+  filtron: { sweep: 5, mix: 4 },
+  shimmer_reverb: { mix: 3, pitch: 12 },
+};
+
+async function connected({ pre = [1, 0, 0, 0, 23], post = [12, 0, 0, 0, 0], amp = 2, preName = {} } = {}) {
+  const engine = new Luna.MockEngine();
+  engine.addSession('abc', { name: 'Demo', tracks: ['Guitar', 'Bass'] });
+  engine.addPlugin(PARADISE, { name: 'UADx Paradise Guitar Studio', categories: ['Guitar'] });
+  await engine.settled();
+  const luna = await Luna.connect({ port_: engine.port() });
+  const session = await luna.session();
+  const track = session.visibleTracks[0];
+  await track.effects.load();
+  const slot = await track.insert(PARADISE);
+  const ctl = (id, real, str) => engine.addControl(`${slot.path}/controls/${id}`, 'parameter', {
+    discrete: false, value: Number(real), real, str: str ?? String(real), automatable: true, normalized: 0.5,
+  });
+  for (const [side, picks] of [['prefx', pre], ['postfx', post]]) {
+    picks.forEach((idx, i) => {
+      ctl(`${side}_${i + 1}`, idx, preName[i + 1] ?? String(idx));
+      ctl(`${side}_${i + 1}_power`, true, 'On');
+    });
+    for (const [pedal, knobs] of Object.entries(KNOBS)) {
+      for (const [knob, v] of Object.entries(knobs)) ctl(`${side}_${pedal}_${knob}`, v, String(v));
+    }
+  }
+  ctl('amp', amp, String(amp));
+  await engine.settled();
+  await slot.controls.load();
+  await luna.settled();
+  return { engine, luna, session, track, slot };
+}
+
+describe('finding Paradise', () => {
+  it('finds Paradise on the track and its pedal controls', async () => {
+    const { track, slot } = await connected();
+    expect(logic.paradiseSlots(track)).toEqual([slot]);
+    expect(logic.hasPedalControls(slot)).toBe(true);
+  });
+
+  it('reads the rig: pedals in slots, empty slots, the amp', async () => {
+    const { slot } = await connected();
+    const rig = logic.rig(slot);
+    expect(rig.sides.prefx.map((s) => s.pedal?.key ?? null)).toEqual(['big_fuzz', null, null, null, 'drip_spring_65_reverb']);
+    expect(rig.sides.prefx[0].pedal.name).toBe('Big Fuzz');
+    expect(rig.sides.postfx[0].pedal).toEqual({ key: 'trem_65', name: "Trem '65" });
+    expect(rig.amp).toEqual({ key: 'lion', name: 'Lion' });
+  });
+
+  it("prefers the pedal name LUNA displays when it gives one", async () => {
+    const { slot } = await connected({ preName: { 1: 'Big Fuzz (UA)' } });
+    expect(logic.rig(slot).sides.prefx[0].pedal).toEqual({ key: 'big_fuzz', name: 'Big Fuzz (UA)' });
+  });
+
+  it("reads Paradise v2's added pedals by number", async () => {
+    const { slot } = await connected({ pre: [27, 0, 0, 0, 31] });
+    const rig = logic.rig(slot);
+    expect(rig.sides.prefx[0].pedal).toEqual({ key: 'filtron', name: 'Fil-Tron' });
+    expect(rig.sides.prefx[4].pedal).toEqual({ key: 'shimmer_reverb', name: 'Shimmer Reverb' });
+    expect(Object.keys(logic.capture(slot, 'prefx', 'filtron')).sort()).toEqual(['mix', 'sweep']);
+  });
+
+  it('marks a pedal number it does not know as not recognised', async () => {
+    const { slot } = await connected({ pre: [40, 0, 0, 0, 0] });
+    expect(logic.rig(slot).sides.prefx[0].pedal).toEqual({ key: null, name: 'pedal 40' });
+  });
+});
+
+describe('capturing and applying a pedal', () => {
+  it("captures one pedal's knobs on one side", async () => {
+    const { slot } = await connected();
+    const v = logic.capture(slot, 'prefx', 'big_fuzz');
+    expect(Object.keys(v).sort()).toEqual(['sustain', 'tone', 'tone_enable', 'volume']);
+    expect(v.sustain).toEqual({ real: 6.7, display: '6.7' });
+    expect(logic.summary({ sustain: v.sustain })).toBe('Sustain 6.7');
+  });
+
+  it('writes only the knobs that differ, as one undo step, each touched', async () => {
+    const { engine, session, slot } = await connected();
+    const saved = { ...logic.capture(slot, 'prefx', 'big_fuzz'), sustain: { real: 9.1, display: '9.1' }, volume: { real: 2.5, display: '2.5' } };
+    engine.touches.length = 0;
+    const r = await logic.apply(session, slot, 'prefx', 'big_fuzz', saved, 'Pedal Preset: Wall');
+    await engine.settled();
+    expect(r).toEqual({ written: ['sustain', 'volume'], missing: [] });
+    expect(engine.value(`${slot.path}/controls/prefx_big_fuzz_sustain`, 'real_value')).toBe(9.1);
+    expect(engine.value(`${slot.path}/controls/prefx_big_fuzz_volume`, 'real_value')).toBe(2.5);
+    expect(engine.value(`${slot.path}/controls/postfx_big_fuzz_sustain`, 'real_value')).toBe(6.7);
+    expect(engine.transactions).toEqual(['begin', 'commit']);
+    expect(engine.touches.filter((t) => t.endsWith(':on')).length).toBe(2);
+    expect(engine.touches.filter((t) => t.endsWith(':off')).length).toBe(2);
+  });
+
+  it('applies a preset saved on the other side, and reports knobs this Paradise lacks', async () => {
+    const { engine, session, slot } = await connected();
+    const saved = { speed: { real: 2.2, display: '2.2' }, wobble: { real: 1, display: '1' } };
+    const r = await logic.apply(session, slot, 'prefx', 'trem_65', saved);
+    await engine.settled();
+    expect(r).toEqual({ written: ['speed'], missing: ['wobble'] });
+    expect(engine.value(`${slot.path}/controls/prefx_trem_65_speed`, 'real_value')).toBe(2.2);
+  });
+
+  it('makes no undo step when nothing differs', async () => {
+    const { engine, session, slot } = await connected();
+    const r = await logic.apply(session, slot, 'prefx', 'big_fuzz', logic.capture(slot, 'prefx', 'big_fuzz'));
+    await engine.settled();
+    expect(r.written).toEqual([]);
+    expect(engine.transactions).toEqual([]);
+  });
+});
+
+describe('the library', () => {
+  const values = { sustain: { real: 6.7, display: '6.7' }, tone: { real: 4.5, display: '4.5' } };
+
+  it('adds, names uniquely, sorts, renames, updates and deletes', () => {
+    let lib = logic.emptyLibrary();
+    let a; let b; let c;
+    [lib, a] = logic.addPreset(lib, { pedal: 'big_fuzz', side: 'prefx', name: 'Wall', values, amp: 'Lion' });
+    [lib, b] = logic.addPreset(lib, { pedal: 'big_fuzz', side: 'prefx', name: 'wall', values, amp: 'Lion' });
+    [lib, c] = logic.addPreset(lib, { pedal: 'big_fuzz', side: 'prefx', name: 'Air', values, amp: 'Ruby' });
+    expect(b.name).toBe('wall 2');
+    expect(logic.presetsFor(lib, 'big_fuzz').map((p) => p.name)).toEqual(['Air', 'Wall', 'wall 2']);
+    lib = logic.renamePreset(lib, c.id, 'Wall');
+    expect(lib.presets.find((p) => p.id === c.id).name).toBe('Wall 3');
+    lib = logic.updatePreset(lib, a.id, { values: { sustain: { real: 1, display: '1' } }, amp: 'Dream' });
+    expect(lib.presets.find((p) => p.id === a.id)).toMatchObject({ amp: 'Dream', values: { sustain: { real: 1 } } });
+    lib = logic.deletePreset(lib, b.id);
+    expect(lib.presets.map((p) => p.id)).toEqual([a.id, c.id]);
+  });
+
+  it('recognises the preset a pedal is on', () => {
+    let [lib, a] = logic.addPreset(logic.emptyLibrary(), { pedal: 'big_fuzz', side: 'prefx', name: 'Wall', values });
+    expect(logic.matching(lib, 'big_fuzz', { ...values, volume: { real: 3 } })?.id).toBe(a.id);
+    expect(logic.matching(lib, 'big_fuzz', { ...values, tone: { real: 4.6 } })).toBeUndefined();
+  });
+
+  it('survives a round trip through storage text, and drops junk', () => {
+    const [lib] = logic.addPreset(logic.emptyLibrary(), { pedal: 'big_fuzz', side: 'prefx', name: 'Wall', values });
+    expect(logic.parseLibrary(JSON.stringify(lib))).toEqual(lib);
+    expect(logic.parseLibrary('not json')).toEqual(logic.emptyLibrary());
+    expect(logic.parseLibrary(JSON.stringify({ presets: [{ pedal: 'x' }] })).presets).toEqual([]);
+  });
+});
+
+describe('sharing', () => {
+  const values = { sustain: { real: 6.7, display: '6.7' } };
+
+  it('turns presets into text and back, skipping ones already in the library', () => {
+    let [lib, a] = logic.addPreset(logic.emptyLibrary(), { pedal: 'big_fuzz', side: 'prefx', name: 'Wall', values, amp: 'Lion' });
+    const text = `Here you go: ${logic.shareText([a])} enjoy`;
+    const { presets } = logic.readShared(text);
+    expect(presets).toEqual([{ pedal: 'big_fuzz', side: 'prefx', name: 'Wall', values, notes: '', amp: 'Lion', plugin: null }]);
+    const [lib2, added, skipped] = logic.importPresets(lib, presets);
+    expect([added, skipped]).toEqual([0, 1]);
+    const other = [{ ...presets[0], values: { sustain: { real: 2, display: '2' } } }];
+    const [lib3, added3] = logic.importPresets(lib2, other);
+    expect(added3).toBe(1);
+    expect(logic.presetsFor(lib3, 'big_fuzz').map((p) => p.name)).toEqual(['Wall', 'Wall 2']);
+  });
+
+  it('starts the text with a plain line saying what it is, and reads it back with or without it', () => {
+    const [, a] = logic.addPreset(logic.emptyLibrary(), { pedal: 'big_fuzz', side: 'prefx', name: 'Wall {loud}', values });
+    const [, b] = logic.addPreset(logic.emptyLibrary(), { pedal: 'big_fuzz', side: 'prefx', name: 'Soft', values });
+    const board = { side: 'postfx', name: 'Verbs', slots: [{ n: 1, sel: 0, pedal: null, on: true, values: {} }], notes: '', amp: 'Lion' };
+    const text = logic.shareText([a, b], [board]);
+    expect(text.split('\n')[0]).toBe('Pedal Presets for Paradise Guitar Studio: 2 presets, 1 board. Paste all of this into the Sharing box in Pedal Presets and press Add.');
+    expect(logic.shareText([a]).split('\n')[0]).toContain(': 1 preset. Paste');
+    const back = logic.readShared(text);
+    expect(back.presets.map((p) => p.name)).toEqual(['Wall {loud}', 'Soft']);
+    expect(back.boards.map((x) => x.name)).toEqual(['Verbs']);
+    expect(logic.readShared(text.split('\n')[1]).presets.length).toBe(2);   // text copied before the line existed
+  });
+
+  it('says so when the text is not shared presets', () => {
+    expect(logic.readShared('hello')).toEqual({ error: "That isn't shared Pedal Presets text." });
+    expect(logic.readShared('{"pedalPresets":1,"presets":[{"name":"x"}]}')).toEqual({ error: 'No presets found in that text.' });
+  });
+});
+
+describe('boards', () => {
+  it('captures one side as a board and recognises it', async () => {
+    const { slot } = await connected();
+    const board = logic.captureBoard(slot, 'prefx');
+    expect(board.map((s) => [s.n, s.sel, s.pedal, s.on])).toEqual([
+      [1, 1, 'big_fuzz', true], [2, 0, null, true], [3, 0, null, true], [4, 0, null, true], [5, 23, 'drip_spring_65_reverb', true],
+    ]);
+    expect(board[0].values.sustain).toEqual({ real: 6.7, display: '6.7' });
+    expect(logic.boardSummary(board)).toBe("Big Fuzz · Drip Spring '65");
+    expect(logic.sameBoard(board, board)).toBe(true);
+    expect(logic.sameBoard(board, logic.captureBoard(slot, 'postfx'))).toBe(false);
+    const [lib, b] = logic.addBoard(logic.emptyLibrary(), { side: 'prefx', name: 'Verb wall', slots: board, amp: 'Lion' });
+    expect(logic.matchingBoard(lib, 'prefx', board)?.id).toBe(b.id);
+    expect(logic.matchingBoard(lib, 'postfx', board)).toBeUndefined();
+  });
+
+  it('loads a board: pedals into slots, on/off and settings, as one undo step', async () => {
+    const { engine, session, slot } = await connected();
+    const saved = logic.captureBoard(slot, 'prefx');
+    // Change the side: swap slot 1 to the Trem, turn slot 5 off, move a Drip Spring knob.
+    const target = saved.map((s) => ({ ...s, values: { ...s.values } }));
+    target[0] = { n: 1, sel: 12, pedal: 'trem_65', name: "Trem '65", on: true, values: { ...logic.capture(slot, 'prefx', 'trem_65'), speed: { real: 1.5, display: '1.5' } } };
+    target[4] = { ...target[4], on: false, values: { ...target[4].values, mix: { real: 8, display: '8' } } };
+    const r = await logic.applyBoard(session, slot, 'prefx', target, 'Pedal Board: Test');
+    await engine.settled();
+    await luna_settle(slot);
+    expect(r.missing).toEqual([]);
+    expect(engine.value(`${slot.path}/controls/prefx_1`, 'real_value')).toBe(12);
+    expect(engine.value(`${slot.path}/controls/prefx_5_power`, 'real_value')).toBe(false);
+    expect(engine.value(`${slot.path}/controls/prefx_trem_65_speed`, 'real_value')).toBe(1.5);
+    expect(engine.value(`${slot.path}/controls/prefx_drip_spring_65_reverb_mix`, 'real_value')).toBe(8);
+    expect(engine.value(`${slot.path}/controls/postfx_1`, 'real_value')).toBe(12); // the other side untouched
+    expect(engine.transactions).toEqual(['begin', 'commit']);
+    expect(logic.sameBoard(logic.captureBoard(slot, 'prefx'), target)).toBe(true);
+  });
+
+  it('keeps boards through storage, renames, updates, shares and imports them', () => {
+    const slots = [{ n: 1, sel: 1, pedal: 'big_fuzz', name: 'Big Fuzz', on: true, values: { sustain: { real: 6.7, display: '6.7' } } }];
+    let [lib, b] = logic.addBoard(logic.emptyLibrary(), { side: 'prefx', name: 'Wall', slots, amp: 'Lion', notes: 'Chorus' });
+    expect(logic.parseLibrary(JSON.stringify(lib))).toEqual(lib);
+    lib = logic.renameBoard(lib, b.id, 'Big wall');
+    lib = logic.updateBoard(lib, b.id, { slots: [{ ...slots[0], on: false }], amp: 'Ruby' });
+    expect(lib.boards[0]).toMatchObject({ name: 'Big wall', notes: 'Chorus', amp: 'Ruby' });
+    expect(logic.boardSummary(lib.boards[0].slots)).toBe('Big Fuzz (off)');
+    const shared = logic.readShared(logic.shareText([], lib.boards));
+    expect(shared.boards[0]).toMatchObject({ side: 'prefx', name: 'Big wall', notes: 'Chorus' });
+    const [, added, skipped] = logic.importBoards(lib, shared.boards);
+    expect([added, skipped]).toEqual([0, 1]);
+    const [lib2, added2] = logic.importBoards(logic.emptyLibrary(), shared.boards);
+    expect(added2).toBe(1);
+    expect(logic.boardsFor(lib2, 'prefx')[0].name).toBe('Big wall');
+    expect(logic.deletePreset(lib2, lib2.boards[0].id).boards).toEqual([]);
+  });
+
+  it('reads a library saved before boards existed', () => {
+    expect(logic.parseLibrary(JSON.stringify({ version: 1, presets: [] }))).toEqual(logic.emptyLibrary());
+  });
+});
+
+async function luna_settle(slot) {
+  await new Promise((r) => setTimeout(r, 20));
+  return slot;
+}
+
+describe('notes', () => {
+  const values = { sustain: { real: 6.7, display: '6.7' } };
+
+  it('saves notes with a preset, keeps them on update unless new ones are given, and edits them', () => {
+    let [lib, a] = logic.addPreset(logic.emptyLibrary(), { pedal: 'big_fuzz', side: 'prefx', name: 'Wall', values, notes: '  Bridge pickup, chorus of Shake Ya Booty\nroll tone back  ' });
+    expect(a.notes).toBe('Bridge pickup, chorus of Shake Ya Booty\nroll tone back');
+    expect(logic.notesLine(a)).toBe('Bridge pickup, chorus of Shake Ya Booty');
+    lib = logic.updatePreset(lib, a.id, { values: { sustain: { real: 7, display: '7' } } });
+    expect(lib.presets[0].notes).toBe(a.notes);
+    lib = logic.updatePreset(lib, a.id, { values, notes: 'Neck pickup now' });
+    expect(lib.presets[0].notes).toBe('Neck pickup now');
+    lib = logic.setNotes(lib, a.id, '');
+    expect(lib.presets[0].notes).toBe('');
+    expect(logic.notesLine(lib.presets[0])).toBe('');
+  });
+
+  it('shares notes, and reads presets saved before notes existed', () => {
+    const [, a] = logic.addPreset(logic.emptyLibrary(), { pedal: 'big_fuzz', side: 'prefx', name: 'Wall', values, notes: 'For the bridge' });
+    expect(logic.readShared(logic.shareText([a])).presets[0].notes).toBe('For the bridge');
+    const old = { pedal: 'big_fuzz', side: 'prefx', name: 'Old', values };
+    expect(logic.isPreset(old)).toBe(true);
+    expect(logic.notesLine(old)).toBe('');
+  });
+});
+
+describe('the SDK copy of the session (indexStore)', () => {
+  it('holds what the SDK holds, forgets only the removed part, and leaves out warp markers', async () => {
+    const engine = new Luna.MockEngine();
+    engine.addSession('s', { name: 'Demo', tracks: ['Gtr'], packageUid: 'pkg' });
+    const clip = (id, warps = 0) => {
+      engine.addNode(`/sessions/s/playlists/pl/clips/${id}`, { properties: { uid: id, start: 0, stop: 10 } });
+      for (let w = 0; w < warps; w++) engine.addNode(`/sessions/s/playlists/pl/clips/${id}/warps/${w}`, { properties: { start: w, source_start: w } });
+    };
+    const plugin = (fx, ids) => {
+      engine.addNode(`/sessions/s/plugins/${fx}`, { properties: { plugin_id: fx } });
+      for (const id of ids) engine.addNode(`/sessions/s/plugins/${fx}/controls/${id}`, { properties: { real_value: 0.5 } });
+    };
+    engine.addNode('/sessions/s/playlists/pl', { properties: { name: 'Comp', track_uid: 'x' } });
+    clip('c1', 4); clip('c2');
+    plugin('fx1', ['prefx_1', 'prefx_big_fuzz_sustain']);
+    plugin('fx10', ['amp']);
+    await engine.settled();
+    const plain = await Luna.connect({ port_: engine.port() });
+    const fast = await Luna.connect({ port_: engine.port() });
+    expect(logic.indexStore(fast.store)).toBe(true);
+    expect(logic.indexStore(fast.store)).toBe(true);   // once is enough
+    const [a, b] = [await plain.session(), await fast.session()];
+    await Promise.all([a.ready(), b.ready()]);
+    for (const st of [plain.store, fast.store]) await st.load('/sessions/s/plugins', { recursive: true });
+    const keys = (st, re = /./) => [...st.cells.keys()].filter((k) => re.test(k)).sort();
+    const marker = /\/warps\/[^/]/;
+    const same = () => {
+      expect(keys(fast.store)).toEqual(keys(plain.store).filter((k) => !marker.test(k)));
+      for (const m of ['childCells', 'loaded']) expect([...fast.store[m].keys()].filter((k) => !marker.test(k)).sort()).toEqual([...plain.store[m].keys()].filter((k) => !marker.test(k)).sort());
+    };
+    expect(keys(plain.store, marker).length).toBeGreaterThan(0);
+    expect(keys(fast.store, marker)).toEqual([]);
+    same();
+    // A plugin taken off: nothing left under it, and its neighbour whose path starts the same stays.
+    engine.removeNode('/sessions/s/plugins/fx1');
+    engine.setValue('/sessions/s/plugins/fx10/controls/amp', 'real_value', 0.25);
+    await engine.settled();
+    await new Promise((r) => setTimeout(r, 20));
+    same();
+    expect(keys(fast.store, /\/plugins\/fx1\//)).toEqual([]);
+    expect(keys(fast.store, /\/plugins\/fx10\//).length).toBeGreaterThan(0);
+    expect(fast.store.cell('/sessions/s/plugins/fx10/controls/amp', 'real_value').value).toBe(0.25);
+    expect(logic.indexStore({ cells: {} })).toBe(false);
+  });
+});
+
+describe('a board saved on Paradise 2, loaded on v1', () => {
+  it('loads what v1 has, leaves the Paradise 2 pedals\' slots empty, and says so', async () => {
+    // v1's slot selectors step 0 to 26 (Volume); LUNA refuses 30 (Reverse Delay) with uasrv.invalid_value.
+    const { engine, session, slot } = await connected({ post: [25, 0, 12, 0, 0] });
+    for (let n = 1; n <= 5; n++) {
+      engine.setValue(`${slot.path}/controls/postfx_${n}`, 'discrete', true);
+      engine.setValue(`${slot.path}/controls/postfx_${n}`, 'real_values', Array.from({ length: 27 }, (_, i) => i));
+    }
+    await engine.settled();
+    await luna_settle(slot);
+    const verbs = [
+      { n: 1, sel: 25, pedal: 'studio_eq', name: 'Studio EQ', on: false, values: {} },
+      { n: 2, sel: 12, pedal: 'trem_65', name: "Trem '65", on: true, values: { speed: { real: 2.5, display: '2.5' } } },
+      { n: 3, sel: 30, pedal: 'reverse_delay', name: 'Reverse Delay', on: true, values: { mix: { real: 16.5, display: '16.5' } } },
+      { n: 4, sel: 31, pedal: 'shimmer_reverb', name: 'Shimmer Reverb', on: true, values: { mix: { real: 51, display: '51' } } },
+      { n: 5, sel: 0, pedal: null, on: true, values: {} },
+    ];
+    expect(logic.unavailablePedals(slot, 'postfx', verbs).map((u) => [u.n, u.name, u.v2])).toEqual([[3, 'Reverse Delay', true], [4, 'Shimmer Reverb', true]]);
+    const before = engine.value(`${slot.path}/controls/postfx_shimmer_reverb_mix`, 'real_value');
+    const r = await logic.applyBoard(session, slot, 'postfx', verbs, 'Pedal Board: Verbs');
+    await engine.settled();
+    await luna_settle(slot);
+    expect(r.unavailable.map((u) => u.name)).toEqual(['Reverse Delay', 'Shimmer Reverb']);
+    const v = (id) => engine.value(`${slot.path}/controls/${id}`, 'real_value');
+    expect([1, 2, 3, 4, 5].map((n) => v(`postfx_${n}`))).toEqual([25, 12, 0, 0, 0]);   // 30 and 31 never written
+    expect(v('postfx_1_power')).toBe(false);
+    expect(v('postfx_trem_65_speed')).toBe(2.5);
+    expect(v('postfx_shimmer_reverb_mix')).toBe(before);   // a left-out pedal's settings untouched
+    expect(engine.transactions).toEqual(['begin', 'commit']);
+  });
+
+  it('only takes one of a stepped control\'s own steps, and names a control LUNA refuses', async () => {
+    const stepped = (steps) => ({ discrete: { value: true }, realValues: { value: steps } });
+    expect(logic.accepts(stepped([0, 1, 2]), 2)).toBe(true);
+    expect(logic.accepts(stepped([0, 1, 2]), 30)).toBe(false);
+    expect(logic.accepts(stepped([false, true]), true)).toBe(true);
+    expect(logic.accepts({ discrete: { value: false }, realValues: { value: [] } }, 1234.5)).toBe(true);
+    const refused = { real: { set: () => Promise.reject(Object.assign(new Error('set /sessions/x/... invalid'), { code: 'uasrv.invalid_value' })) } };
+    await expect(logic.write(refused, 30, 'slot 3')).rejects.toThrow('Paradise refused slot 3 = 30 (uasrv.invalid_value)');
+  });
+});

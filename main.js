@@ -1,0 +1,939 @@
+// Pedal Presets: the panel. Follows the selected track, finds Paradise Guitar Studio on it,
+// mirrors its rig (pedals before the amp, the amp, pedals after it) and lets each pedal save,
+// show, step through and recall its presets, and each side save and recall a whole board.
+// The library lives in this page's localStorage, which LUNA keeps across launches for as long
+// as the Add On id stays the same.
+
+const L = AddOnLogic;
+const $ = (id) => document.getElementById(id);
+const el = (tag, cls, text) => {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+};
+const button = (text, onClick, cls) => {
+  const b = el('button', cls, text);
+  b.onclick = (e) => { e.stopPropagation(); onClick(e); };
+  return b;
+};
+const runAll = (offs) => { for (const u of offs.splice(0)) { try { u(); } catch { /* already gone */ } } };
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+let luna;
+let session = null;
+let track = null;
+let slot = null; // the Paradise being shown
+let paradises = [];
+let chosenPath = null;
+const sessionOffs = [];
+const trackOffs = [];
+const slotOffs = [];
+const rigOffs = [];
+let watchedIds = '';
+let bindSeq = 0;
+
+let library = L.parseLibrary(localStorage.getItem(L.STORAGE_KEY));
+function saveLibrary() {
+  localStorage.setItem(L.STORAGE_KEY, JSON.stringify(library));
+  updateCount();
+  if ($('sharing').open) renderShareList();
+}
+function updateCount() {
+  const parts = [];
+  if (library.presets.length) parts.push(plural(library.presets.length, 'preset'));
+  if (library.boards.length) parts.push(plural(library.boards.length, 'board'));
+  $('count').textContent = parts.length ? `${parts.join(', ')} saved` : '';
+}
+
+// What the panel shows, kept across re-renders. A pedal's id is "prefx:1"; a side's boards are "board:prefx".
+let open = null; // the list that is open
+let saving = null; // the save box that is showing
+let details = null; // preset or board id whose details are showing
+let renaming = null; // id being renamed
+let confirmDelete = null; // id asking "delete?"
+let editingNotes = null; // id whose notes are being edited
+let handling = null; // id whose "Handle unsaved changes" choices are showing
+const slotPedals = new Map(); // "<slot path>|prefx:1" -> the pedal last seen in that slot
+// Keyed by keyFor(side, pedal) for a pedal and boardKey(side) for a side:
+const lastLoaded = new Map(); // -> id of the preset or board last loaded or saved there
+const unsaved = new Map(); // -> { data, line }: settings a load replaced that weren't saved anywhere
+const baseline = new Map(); // pedal key -> its settings when the panel first saw it, or last loaded or saved it
+let busy = false;
+
+const keyFor = (side, pedal) => `${slot?.path}|${side}|${pedal}`;
+const boardKey = (side) => `${slot?.path}|board|${side}`;
+const sameValues = (a, b) => L.sameValues(a, b) && L.sameValues(b, a);
+const sameBoard = (a, b) => L.sameBoard(a, b) && L.sameBoard(b, a);
+
+// "a", "a and b", "a, b and c" (or "a or b" with word 'or')
+function listWords(items, word = 'and') {
+  const a = items.map(String);
+  return a.length < 2 ? (a[0] ?? '') : `${a.slice(0, -1).join(', ')} ${word} ${a.at(-1)}`;
+}
+
+// A few names in full; a long list as its first three and how many more.
+function shortList(items) {
+  return items.length <= 4 ? listWords(items) : `${items.slice(0, 3).join(', ')} and ${items.length - 3} more`;
+}
+
+function say(text) {
+  $('msg').textContent = text ?? '';
+  clearTimeout(say.timer);
+  if (text) say.timer = setTimeout(() => { $('msg').textContent = ''; }, 8000);
+}
+
+// The one rule for unsaved settings: when loading a preset or board would replace settings that
+// aren't saved anywhere, keep them, so they show at the top of that list and can be put back.
+function keepIfUnsaved(key, current, isSaved, line, same) {
+  if (isSaved) return;
+  const had = unsaved.get(key);
+  if (had && same(had.data, current)) return;
+  unsaved.set(key, { data: current, line });
+}
+function pedalUnsaved(side, pedal) {
+  const u = unsaved.get(keyFor(side, pedal));
+  return u && !L.matching(library, pedal, u.data) ? u : null;
+}
+function boardUnsaved(side) {
+  const u = unsaved.get(boardKey(side));
+  return u && !L.matchingBoard(library, side, u.data) ? u : null;
+}
+
+// ---- rendering, never while a field is being typed in or the mouse is down on a button ----
+
+let queued = false;
+let deferred = false;
+let pointerDown = false;
+document.addEventListener('pointerdown', () => { pointerDown = true; }, true);
+document.addEventListener('pointerup', () => {
+  pointerDown = false;
+  if (deferred) { deferred = false; setTimeout(scheduleRender, 0); }
+}, true);
+document.addEventListener('focusout', () => {
+  if (deferred && !pointerDown) { deferred = false; setTimeout(scheduleRender, 0); }
+});
+function typing() {
+  const a = document.activeElement;
+  return Boolean(a && $('rig').contains(a) && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA'));
+}
+function scheduleRender() {
+  if (queued) return;
+  queued = true;
+  requestAnimationFrame(() => {
+    queued = false;
+    if (pointerDown || typing()) { deferred = true; return; }
+    render();
+  });
+}
+
+function note(root, text) {
+  root.append(el('div', 'note', text));
+}
+
+function render() {
+  const root = $('rig');
+  root.replaceChildren();
+  renderHeader();
+  if (!session) return note(root, 'Open a session in LUNA.');
+  if (!track) return note(root, 'Select a track with Paradise Guitar Studio on it.');
+  if (!slot) return note(root, `No Paradise Guitar Studio on "${track.name.value ?? 'this track'}". Select a track that has one.`);
+  if (!L.hasPedalControls(slot)) {
+    const n = slot.controls.items.length;
+    if (!n) return note(root, 'Reading Paradise...');
+    const some = slot.controls.items.slice(0, 6).map((c) => c.id).join(', ');
+    return note(root, `Pedal Presets can't find this Paradise's pedals by name. It shows ${n} controls, starting with ${some}.`);
+  }
+  watchRig();
+  const rig = L.rig(slot);
+  forgetSwappedPedals(rig);
+  for (const side of L.SIDES) {
+    root.append(...sideSection(side, rig));
+    for (const s of rig.sides[side]) root.append(slotCard(s, rig));
+    if (side === 'prefx') root.append(el('div', 'amp', `Amp: ${rig.amp.name}`));
+  }
+  const focus = root.querySelector('[data-autofocus]');
+  if (focus) { focus.focus(); focus.select?.(); }
+}
+
+// When a slot's pedal is removed or swapped, forget what was last loaded on it, so a pedal
+// arriving in a slot is never shown as being on a preset unless its settings match one.
+function forgetSwappedPedals(rig) {
+  for (const side of L.SIDES) {
+    for (const s of rig.sides[side]) {
+      const where = `${slot.path}|${side}:${s.n}`;
+      const now = s.pedal?.key ?? null;
+      const before = slotPedals.has(where) ? slotPedals.get(where) : now;
+      if (before !== now) {
+        for (const key of [before, now]) if (key) { lastLoaded.delete(keyFor(side, key)); baseline.delete(keyFor(side, key)); }
+        if (saving === `${side}:${s.n}`) saving = null;
+      }
+      slotPedals.set(where, now);
+    }
+  }
+}
+
+function renderHeader() {
+  const where = $('where');
+  const which = $('which');
+  if (!session) { where.textContent = 'No session open'; which.hidden = true; return; }
+  if (!track) { where.textContent = session.name.value ?? ''; which.hidden = true; return; }
+  const insertNo = (s) => Number(String(s.id).replace('effect_', '')) + 1;
+  where.textContent = slot
+    ? `${track.name.value ?? 'Track'} · ${slot.pluginName.value ?? 'Paradise Guitar Studio'}, insert ${insertNo(slot)}`
+    : (track.name.value ?? 'Track');
+  which.hidden = paradises.length < 2;
+  if (paradises.length > 1) {
+    which.replaceChildren(...paradises.map((s) => {
+      const o = el('option', null, `Paradise on insert ${insertNo(s)}`);
+      o.value = s.path;
+      o.selected = s === slot;
+      return o;
+    }));
+  }
+}
+
+function toggleList(id) {
+  open = open === id ? null : id;
+  details = null; renaming = null; confirmDelete = null; editingNotes = null;
+  render();
+}
+
+// Shown under the name once the settings have moved off what was last loaded; lit, and opens
+// the three choices (Revert, Update, Save as new).
+function changesButton(id, what, label = 'Handle unsaved changes?') {
+  const b = button(label, () => { handling = handling === id ? null : id; render(); }, `changes ask${handling === id ? ' open' : ''}`);
+  b.title = `You've changed ${what} since it was loaded. Click to revert, update it, or save as new.`;
+  return b;
+}
+
+// A button that opens a save box greys out while that box is open.
+function saveOpener(label, id, cls) {
+  const b = button(label, () => { saving = id; render(); }, cls);
+  if (saving === id) { b.disabled = true; b.title = 'Use the buttons in the box below'; }
+  return b;
+}
+
+// The three choices once the settings have moved off the preset or board last loaded.
+function editedBar(name, { revert, update, saveLabel, id }) {
+  const bar = el('div', 'bar edited');
+  const r = button(`Revert to "${name}"`, revert);
+  r.title = `Put it back to "${name}"`;
+  const u = button(`Update "${name}"`, update);
+  u.title = `Save these settings into "${name}", replacing what it had`;
+  bar.append(r, u, saveOpener(saveLabel, id));
+  return bar;
+}
+
+// The entry at the top of a list for settings a load replaced that weren't saved.
+function unsavedItem(title, u, isCurrent, onLoad, onForget) {
+  const li = el('li', `unsaved${isCurrent ? ' current' : ''}`);
+  const item = el('div', 'item');
+  item.title = 'Not saved. Click to put these settings back.';
+  const text = el('div', 'itext');
+  text.append(el('div', 'iname', title), el('div', 'nline', u.line));
+  item.append(text);
+  const x = button('×', onForget, 'info');
+  x.title = 'Forget these unsaved settings';
+  item.append(x);
+  item.onclick = onLoad;
+  li.append(item);
+  return li;
+}
+
+// ---- a side's boards ----
+
+// A side saved as a board: its pedals' settings count as saved, so their Save stops asking.
+function savedSide(side) {
+  for (const s of L.captureBoard(slot, side)) if (s.pedal) baseline.set(keyFor(side, s.pedal), s.values);
+}
+
+function sideSection(side, rig) {
+  const id = `board:${side}`;
+  const bk = boardKey(side);
+  const current = L.captureBoard(slot, side);
+  const boards = L.boardsFor(library, side);
+  const match = L.matchingBoard(library, side, current);
+  const loaded = library.boards.find((b) => b.id === lastLoaded.get(bk));
+  const u = boardUnsaved(side);
+  const onUnsaved = !match && u && sameBoard(current, u.data);
+  const edited = Boolean(loaded && !match && !onUnsaved);
+
+  const head = el('div', 'sidehead');
+  const t = el('div', 'stitle');
+  t.append(el('h3', null, side === 'prefx' ? 'Before the amp' : 'After the amp'));
+  const st = el('div', 'bstate');
+  if (match) st.append('Board: ', el('span', 'on', match.name));
+  else if (edited) st.textContent = `Board edited from "${loaded.name}"`;
+  else if (onUnsaved) st.textContent = 'Unsaved board';
+  else if (boards.length) st.textContent = 'Not on a saved board';
+  if (st.childNodes.length) t.append(st);
+  if (!edited && handling === id) handling = null;
+  if (edited) t.append(changesButton(id, `the board "${loaded.name}"`, 'Handle unsaved board changes?'));
+  head.append(t);
+  head.append(button(`Boards${boards.length ? ` (${boards.length})` : ''}`, () => toggleList(id), open === id ? 'open' : ''));
+  if (!edited) head.append(saveOpener('Save board', id));
+  const parts = [head];
+  if ((edited && handling === id) || saving === id || open === id) {
+    const card = el('div', 'slot boardcard');
+    if (edited && handling === id) {
+      card.append(editedBar(loaded.name, {
+        revert: () => loadBoard(side, loaded.slots, `Pedal Board: revert to ${loaded.name}`, loaded.id, loaded.name, `What you had before reverting to "${loaded.name}"`),
+        update: () => {
+          library = L.updateBoard(library, loaded.id, { slots: L.captureBoard(slot, side), amp: rig.amp.name });
+          savedSide(side);
+          saveLibrary();
+          say(`Updated "${loaded.name}" with this board.`);
+          render();
+        },
+        saveLabel: 'Save as new board',
+        id,
+      }));
+    }
+    if (saving === id) card.append(boardSaveBox(side, rig, match));
+    if (open === id) card.append(boardPanel(side, boards, match, current, u));
+    parts.push(card);
+  }
+  return parts;
+}
+
+function boardPanel(side, boards, match, current, u) {
+  const panel = el('div', 'panel');
+  const ul = el('ul', 'list');
+  if (u) {
+    ul.append(unsavedItem('Reload previous unsaved board', u, !match && sameBoard(current, u.data),
+      () => loadBoard(side, u.data, 'Pedal Board: unsaved board', null, 'your unsaved board', 'What you had before switching back'),
+      () => { unsaved.delete(boardKey(side)); render(); }));
+  }
+  for (const b of boards) {
+    const li = el('li', match?.id === b.id ? 'current' : '');
+    const item = el('div', 'item');
+    item.title = b.notes ? b.notes : 'Load this board';
+    const text = el('div', 'itext');
+    text.append(el('div', 'iname', b.name), el('div', 'nline', L.boardSummary(b.slots)));
+    const lacks = L.unavailablePedals(slot, side, b.slots);
+    if (lacks.length) {
+      const v2 = lacks.every((u) => u.v2);
+      text.append(el('div', 'nline lacks', v2
+        ? `Needs Paradise 2 for ${listWords(lacks.map((u) => u.name))}`
+        : `This Paradise has no ${listWords(lacks.map((u) => u.name), 'or')}`));
+    }
+    const line = L.notesLine(b);
+    if (line) text.append(el('div', 'nline', line));
+    item.append(text);
+    item.append(deleteButton(b, 'board'));
+    item.append(button('i', () => { details = details === b.id ? null : b.id; renaming = null; confirmDelete = null; editingNotes = null; render(); }, 'info'));
+    item.onclick = () => loadBoard(side, b.slots, `Pedal Board: ${b.name}`, b.id, b.name);
+    li.append(item);
+    if (confirmDelete === b.id) li.append(deleteConfirm(b, 'board'));
+    else if (details === b.id) li.append(boardDetails(b));
+    ul.append(li);
+  }
+  if (ul.childNodes.length) panel.append(ul);
+  if (!boards.length && !u) {
+    panel.append(el('div', 'empty-list', `No boards saved ${L.SIDE_NAMES[side]} yet. Save board keeps all five slots together: which pedals, their order, on or off, and their settings.`));
+  } else {
+    const bar = el('div', 'bar');
+    bar.append(el('span', 'hint', 'Click a board to load it (one undo step). ↑ ↓ step through them.'));
+    panel.append(bar);
+  }
+  return panel;
+}
+
+function boardDetails(b) {
+  const d = el('div', 'details');
+  if (b.notes && editingNotes !== b.id) d.append(el('div', 'notes', b.notes));
+  for (const s of b.slots) {
+    if (s.sel === 0) continue;
+    const name = s.name ?? (s.pedal ? L.pedalName(s.pedal) : `pedal ${s.sel}`);
+    const settings = L.summary(s.values);
+    d.append(el('div', 'knobs', `${s.n}. ${name}${s.on ? '' : ' (off)'}${settings ? `: ${settings}` : ''}`));
+  }
+  if (b.amp) d.append(el('div', null, `Saved with the ${b.amp} amp.`));
+  d.append(itemControls(b, L.renameBoard, () => L.shareText([], [b])));
+  return d;
+}
+
+function boardSaveBox(side, rig, match) {
+  return saveForm({
+    hint: match ? `This side is already saved as "${match.name}".` : null,
+    placeholder: `Name this board (${L.SIDE_NAMES[side]})`,
+    save: (name, notes) => {
+      let b;
+      [library, b] = L.addBoard(library, { side, name, notes, slots: L.captureBoard(slot, side), amp: rig.amp.name, plugin: slot.pluginId.value });
+      saveLibrary();
+      savedSide(side);
+      lastLoaded.set(boardKey(side), b.id);
+      say(`Saved the board "${b.name}".`);
+    },
+  });
+}
+
+// ---- a pedal ----
+
+function slotCard(s, rig) {
+  if (!s.pedal) return el('div', 'slot empty', `${s.n} · empty`);
+  const card = el('div', `slot${s.on ? '' : ' off'}`);
+  const row = el('div', 'row');
+  row.append(el('span', 'num', String(s.n)));
+  const info = el('div', 'pinfo');
+  info.append(el('div', 'pname', s.pedal.name + (s.on ? '' : ' (off)')));
+  if (!s.pedal.key) {
+    info.append(el('div', 'pstate', 'Not recognised yet, so no presets'));
+    row.append(info);
+    card.append(row);
+    return card;
+  }
+  const { side } = s;
+  const pedal = s.pedal.key;
+  const id = `${side}:${s.n}`;
+  const k = keyFor(side, pedal);
+  const current = L.capture(slot, side, pedal);
+  const list = L.presetsFor(library, pedal);
+  const match = L.matching(library, pedal, current);
+  const loaded = library.presets.find((p) => p.id === lastLoaded.get(k));
+  const u = pedalUnsaved(side, pedal);
+  const onUnsaved = !match && u && sameValues(current, u.data);
+  const edited = Boolean(loaded && !match && !onUnsaved);
+  // Changed while the panel was watching, and not on any preset: Save lights up as "Save?".
+  if (!baseline.has(k)) baseline.set(k, current);
+  const changedUnsaved = !match && !edited && !sameValues(current, baseline.get(k));
+  const state = el('div', 'pstate');
+  if (match) state.append(el('span', 'on', match.name));
+  else if (edited) state.textContent = `Edited from "${loaded.name}"`;
+  else if (onUnsaved) state.textContent = 'Unsaved settings';
+  else state.textContent = list.length ? 'Not on a saved preset' : 'No presets saved yet';
+  info.append(state);
+  // Edited from a preset: a lit question under the name opens the three choices.
+  if (!edited && handling === id) handling = null;
+  if (edited) info.append(changesButton(id, `"${loaded.name}"`));
+  row.append(info);
+  row.append(button(`Presets${list.length ? ` (${list.length})` : ''}`, () => toggleList(id), open === id ? 'open' : ''));
+  if (!edited) row.append(changedUnsaved ? saveOpener('Save?', id, 'changes') : saveOpener('Save', id));
+  card.append(row);
+  if (edited && handling === id) {
+    card.append(editedBar(loaded.name, {
+      revert: () => loadPedal(s, loaded.values, `Pedal Preset: revert to ${loaded.name}`, loaded.id, loaded.name, `What you had before reverting to "${loaded.name}"`),
+      update: () => {
+        const values = L.capture(slot, side, pedal);
+        library = L.updatePreset(library, loaded.id, { values, amp: rig.amp.name, side });
+        baseline.set(k, values);
+        saveLibrary();
+        say(`Updated "${loaded.name}" with these settings.`);
+        render();
+      },
+      saveLabel: 'Save as new preset',
+      id,
+    }));
+  }
+  if (saving === id) card.append(pedalSaveBox(s, rig, match));
+  if (open === id) card.append(pedalPanel(s, list, match, current, u));
+  return card;
+}
+
+function pedalPanel(s, list, match, current, u) {
+  const { side } = s;
+  const panel = el('div', 'panel');
+  const ul = el('ul', 'list');
+  if (u) {
+    ul.append(unsavedItem('Reload previous unsaved settings', u, !match && sameValues(current, u.data),
+      () => loadPedal(s, u.data, 'Pedal Preset: unsaved settings', null, 'your unsaved settings', 'What you had before switching back'),
+      () => { unsaved.delete(keyFor(side, s.pedal.key)); render(); }));
+  }
+  for (const p of list) {
+    const li = el('li', match?.id === p.id ? 'current' : '');
+    const item = el('div', 'item');
+    item.title = p.notes ? p.notes : 'Load these settings';
+    const text = el('div', 'itext');
+    text.append(el('div', 'iname', p.name));
+    const line = L.notesLine(p);
+    if (line) text.append(el('div', 'nline', line));
+    item.append(text);
+    if (p.side !== side) item.append(el('span', 'from', `from ${L.SIDE_NAMES[p.side]}`));
+    item.append(deleteButton(p, 'preset'));
+    item.append(button('i', () => { details = details === p.id ? null : p.id; renaming = null; confirmDelete = null; editingNotes = null; render(); }, 'info'));
+    item.onclick = () => loadPedal(s, p.values, `Pedal Preset: ${p.name}`, p.id, p.name);
+    li.append(item);
+    if (confirmDelete === p.id) li.append(deleteConfirm(p, 'preset'));
+    else if (details === p.id) li.append(presetDetails(p, s));
+    ul.append(li);
+  }
+  if (ul.childNodes.length) panel.append(ul);
+  if (!list.length && !u) {
+    panel.append(el('div', 'empty-list', `No ${s.pedal.name} presets yet. Set it up in Paradise, then press Save.`));
+  } else {
+    const bar = el('div', 'bar');
+    bar.append(el('span', 'hint', 'Click a preset to load it. ↑ ↓ step through them while you play.'));
+    panel.append(bar);
+  }
+  return panel;
+}
+
+function presetDetails(p, s) {
+  const d = el('div', 'details');
+  if (p.notes && editingNotes !== p.id) d.append(el('div', 'notes', p.notes));
+  d.append(el('div', 'knobs', L.summary(p.values) || 'No saved settings'));
+  const bits = [];
+  if (p.amp) bits.push(`Saved with the ${p.amp} amp`);
+  if (p.side !== s.side) bits.push(`saved ${L.SIDE_NAMES[p.side]}`);
+  if (bits.length) d.append(el('div', null, `${bits.join(', ')}.`));
+  d.append(itemControls(p, L.renamePreset, () => L.shareText([p])));
+  return d;
+}
+
+function pedalSaveBox(s, rig, match) {
+  return saveForm({
+    hint: match ? `These settings are already saved as "${match.name}".` : null,
+    placeholder: `Name this ${s.pedal.name} setting`,
+    save: (name, notes) => {
+      let p;
+      [library, p] = L.addPreset(library, { pedal: s.pedal.key, side: s.side, name, notes, values: L.capture(slot, s.side, s.pedal.key), amp: rig.amp.name, plugin: slot.pluginId.value });
+      saveLibrary();
+      lastLoaded.set(keyFor(s.side, s.pedal.key), p.id);
+      baseline.set(keyFor(s.side, s.pedal.key), p.values);
+      say(`Saved "${p.name}".`);
+    },
+  });
+}
+
+// ---- shared pieces of the details and save boxes ----
+
+// The delete button on each row, and the confirmation it opens under that row.
+const BIN_ICON = '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4h11M6 4V2.5h4V4M4 4l.7 9.5h6.6L12 4M6.8 6.5v5M9.2 6.5v5"/></svg>';
+function deleteButton(p, kind) {
+  const b = button('', () => { confirmDelete = confirmDelete === p.id ? null : p.id; details = null; renaming = null; editingNotes = null; render(); }, 'info del');
+  b.innerHTML = BIN_ICON;
+  b.title = `Delete this ${kind}`;
+  return b;
+}
+function deleteConfirm(p, kind) {
+  const d = el('div', 'confirm');
+  d.append(el('div', null, `Delete the ${kind} "${p.name}"? This can't be undone.`));
+  const btns = el('div', 'btns');
+  btns.append(button('Delete', () => {
+    library = L.deletePreset(library, p.id);
+    saveLibrary();
+    confirmDelete = null; details = null;
+    say(`Deleted "${p.name}".`);
+    render();
+  }, 'danger'), button('Cancel', () => { confirmDelete = null; render(); }));
+  d.append(btns);
+  return d;
+}
+
+// Rename, notes, share and delete, for a preset or a board.
+function itemControls(p, rename, shareText) {
+  const wrap = el('div');
+  const btns = el('div', 'btns');
+  if (editingNotes === p.id) {
+    const box = el('textarea');
+    box.value = p.notes ?? '';
+    box.placeholder = 'What you were going for: the song, the guitar, the feel...';
+    box.dataset.autofocus = '1';
+    const done = () => {
+      library = L.setNotes(library, p.id, box.value);
+      saveLibrary();
+      editingNotes = null;
+      render();
+    };
+    box.onkeydown = (e) => {
+      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); done(); }
+      if (e.key === 'Escape') { e.preventDefault(); editingNotes = null; render(); }
+      e.stopPropagation();
+    };
+    wrap.append(box);
+    btns.append(button('Save note', done, 'primary'), button('Cancel', () => { editingNotes = null; render(); }));
+  } else if (renaming === p.id) {
+    const input = el('input');
+    input.type = 'text';
+    input.value = p.name;
+    input.dataset.autofocus = '1';
+    const done = () => {
+      library = rename(library, p.id, input.value);
+      saveLibrary();
+      renaming = null;
+      render();
+    };
+    input.onkeydown = (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); done(); }
+      if (e.key === 'Escape') { e.preventDefault(); renaming = null; render(); }
+      e.stopPropagation();
+    };
+    wrap.append(input);
+    btns.append(button('Rename', done, 'primary'), button('Cancel', () => { renaming = null; render(); }));
+  } else {
+    btns.append(
+      button('Rename', () => { renaming = p.id; render(); }),
+      button(p.notes ? 'Edit note' : 'Add note', () => { editingNotes = p.id; render(); }),
+      button('Share', () => copyText(shareText(), `"${p.name}"`)),
+      button('Delete', () => { confirmDelete = p.id; details = null; render(); }, 'danger'),
+    );
+  }
+  wrap.append(btns);
+  return wrap;
+}
+
+// A name, optional notes, Save and Cancel.
+function saveForm({ hint, placeholder, save }) {
+  const box = el('div', 'save');
+  if (hint) box.append(el('div', 'hint', hint));
+  const input = el('input');
+  input.type = 'text';
+  input.placeholder = placeholder;
+  input.dataset.autofocus = '1';
+  const notes = el('textarea');
+  notes.placeholder = 'Notes (optional): what you were going for, the song, the guitar...';
+  const done = () => { save(input.value, notes.value); saving = null; render(); };
+  const cancel = () => { saving = null; render(); };
+  input.onkeydown = (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); done(); }
+    if (e.key === 'Escape') { e.preventDefault(); cancel(); }
+    e.stopPropagation();
+  };
+  notes.onkeydown = (e) => {
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); done(); }
+    if (e.key === 'Escape') { e.preventDefault(); cancel(); }
+    e.stopPropagation();
+  };
+  box.append(input, notes);
+  const bar = el('div', 'bar');
+  bar.append(button('Save', done, 'primary'), button('Cancel', cancel));
+  box.append(bar);
+  return box;
+}
+
+// ---- actions ----
+
+// Load settings onto one pedal (a preset, a revert, or the unsaved settings), as one undo step.
+async function loadPedal(s, values, label, presetId, name, keptLine = `What you had before loading "${name}"`) {
+  if (busy) return;
+  busy = true;
+  const k = keyFor(s.side, s.pedal.key);
+  try {
+    const current = L.capture(slot, s.side, s.pedal.key);
+    keepIfUnsaved(k, current, Boolean(L.matching(library, s.pedal.key, current)), keptLine, sameValues);
+    const r = await L.apply(session, slot, s.side, s.pedal.key, values, label);
+    baseline.set(k, { ...current, ...values });
+    if (presetId) lastLoaded.set(k, presetId); else lastLoaded.delete(k);
+    if (r.missing.length) say(`Loaded "${name}". This Paradise has no ${r.missing.map(L.knobName).join(', ')} control there, so that part was skipped.`);
+    else say('');
+  } catch (e) {
+    say(`Couldn't load "${name}": ${e.message}`);
+  } finally {
+    busy = false;
+    scheduleRender();
+  }
+}
+
+// Load a whole side (a board, a revert, or the unsaved board), as one undo step.
+async function loadBoard(side, slots, label, boardId, name, keptLine = `What you had before loading "${name}"`) {
+  if (busy) return;
+  busy = true;
+  const bk = boardKey(side);
+  try {
+    const current = L.captureBoard(slot, side);
+    keepIfUnsaved(bk, current, Boolean(L.matchingBoard(library, side, current)), keptLine, sameBoard);
+    const r = await L.applyBoard(session, slot, side, slots, label);
+    const left = new Set(r.unavailable.map((u) => u.n));
+    for (const s of slots) if (s.pedal && !left.has(s.n)) baseline.set(keyFor(side, s.pedal), { ...L.capture(slot, side, s.pedal), ...s.values });
+    // Only part of the board fits this Paradise: the side isn't on the board, so don't show it as edited from it.
+    if (boardId && !r.unavailable.length) lastLoaded.set(bk, boardId); else lastLoaded.delete(bk);
+    // This side's pedals were just set by the board, not by a pedal preset.
+    for (const key of [...lastLoaded.keys()]) if (key.startsWith(`${slot.path}|${side}|`)) lastLoaded.delete(key);
+    const notes = [];
+    if (r.unavailable.length) {
+      const names = r.unavailable.map((u) => u.name);
+      const where = r.unavailable.map((u) => u.n);
+      const v2 = r.unavailable.every((u) => u.v2) ? ' (Paradise 2 pedals)' : '';
+      notes.push(`This Paradise has no ${listWords(names, 'or')}${v2}, so ${where.length > 1 ? `slots ${listWords(where)} are` : `slot ${where[0]} is`} left empty.`);
+    }
+    if (r.missing.length) notes.push(`It couldn't set ${shortList(r.missing)}, so ${r.missing.length > 1 ? 'those were' : 'that was'} skipped.`);
+    say(notes.length ? `Loaded "${name}" in part. ${notes.join(' ')}` : '');
+  } catch (e) {
+    say(`Couldn't load "${name}": ${e.message}`);
+  } finally {
+    busy = false;
+    scheduleRender();
+  }
+}
+
+function openSlot() {
+  if (!open || open.startsWith('board:') || !slot || !L.hasPedalControls(slot)) return null;
+  const [side, n] = open.split(':');
+  const s = L.rig(slot).sides[side]?.[Number(n) - 1];
+  return s?.pedal?.key ? s : null;
+}
+
+// What the up and down arrows step through in the open list: the unsaved entry (if any), then the saved ones.
+function stepItems() {
+  if (!open || !slot || !L.hasPedalControls(slot)) return null;
+  if (open.startsWith('board:')) {
+    const side = open.slice(6);
+    const current = L.captureBoard(slot, side);
+    const match = L.matchingBoard(library, side, current);
+    const u = boardUnsaved(side);
+    const items = [];
+    if (u) items.push({ cur: !match && sameBoard(current, u.data), last: false, load: () => loadBoard(side, u.data, 'Pedal Board: unsaved board', null, 'your unsaved board', 'What you had before switching back') });
+    for (const b of L.boardsFor(library, side)) items.push({ cur: match?.id === b.id, last: lastLoaded.get(boardKey(side)) === b.id, load: () => loadBoard(side, b.slots, `Pedal Board: ${b.name}`, b.id, b.name) });
+    return items;
+  }
+  const s = openSlot();
+  if (!s) return null;
+  const pedal = s.pedal.key;
+  const current = L.capture(slot, s.side, pedal);
+  const match = L.matching(library, pedal, current);
+  const u = pedalUnsaved(s.side, pedal);
+  const items = [];
+  if (u) items.push({ cur: !match && sameValues(current, u.data), last: false, load: () => loadPedal(s, u.data, 'Pedal Preset: unsaved settings', null, 'your unsaved settings', 'What you had before switching back') });
+  for (const p of L.presetsFor(library, pedal)) items.push({ cur: match?.id === p.id, last: lastLoaded.get(keyFor(s.side, pedal)) === p.id, load: () => loadPedal(s, p.values, `Pedal Preset: ${p.name}`, p.id, p.name) });
+  return items;
+}
+
+document.addEventListener('keydown', (e) => {
+  const t = e.target;
+  if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT')) return;
+  if (!open) return;
+  if (e.key === 'Escape') {
+    open = null; saving = null;
+    e.preventDefault(); e.stopImmediatePropagation();
+    render();
+    return;
+  }
+  if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+  const items = stepItems();
+  if (!items) return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  if (!items.length) return;
+  let at = items.findIndex((i) => i.cur);
+  if (at < 0) at = items.findIndex((i) => i.last);
+  const step = e.key === 'ArrowDown' ? 1 : -1;
+  const next = at < 0 ? (step > 0 ? 0 : items.length - 1) : (at + step + items.length) % items.length;
+  items[next].load();
+}, true);
+
+// ---- sharing ----
+
+function copyText(text, what) {
+  const box = $('shareBox');
+  box.value = text;
+  $('sharing').open = true;
+  box.focus();
+  box.select();
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch { ok = false; }
+  const copied = () => say(`Copied ${what}. Paste it into an email or a message.`);
+  if (ok) { copied(); return; }
+  const fallback = () => say('The text is selected in the Sharing box below. Press ⌘C to copy it.');
+  if (navigator.clipboard?.writeText) navigator.clipboard.writeText(text).then(copied, fallback);
+  else fallback();
+}
+
+function addShared(text) {
+  const r = L.readShared(text);
+  if (r.error) { say(r.error); return; }
+  let addedP; let skippedP; let addedB; let skippedB;
+  [library, addedP, skippedP] = L.importPresets(library, r.presets);
+  [library, addedB, skippedB] = L.importBoards(library, r.boards);
+  saveLibrary();
+  const added = [addedP && plural(addedP, 'preset'), addedB && plural(addedB, 'board')].filter(Boolean);
+  const parts = [added.length ? `Added ${added.join(' and ')}.` : 'Nothing new to add.'];
+  if (skippedP + skippedB) parts.push(`${skippedP + skippedB} you already had.`);
+  say(parts.join(' '));
+  render();
+}
+
+// ---- choosing what to share: boards by side, presets by pedal, each with a checkbox ----
+
+const shareSel = new Set(); // ids of the presets and boards ticked for sharing
+
+function shareGroups() {
+  const byName = (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
+  const groups = [];
+  for (const side of L.SIDES) {
+    const boards = L.boardsFor(library, side);
+    if (boards.length) groups.push({ title: `Boards ${L.SIDE_NAMES[side]}`, items: boards });
+  }
+  const byPedal = new Map();
+  for (const p of library.presets) {
+    if (!byPedal.has(p.pedal)) byPedal.set(p.pedal, []);
+    byPedal.get(p.pedal).push(p);
+  }
+  const pedals = [...byPedal.keys()].sort((a, b) => L.pedalName(a).localeCompare(L.pedalName(b)));
+  for (const k of pedals) groups.push({ title: L.pedalName(k), items: byPedal.get(k).sort(byName) });
+  return groups;
+}
+
+// "2 presets and 1 board"
+function shareWhat() {
+  const p = library.presets.filter((x) => shareSel.has(x.id)).length;
+  const b = library.boards.filter((x) => shareSel.has(x.id)).length;
+  return listWords([p && plural(p, 'preset'), b && plural(b, 'board')].filter(Boolean));
+}
+
+function checkRow(label, checked, onToggle, cls) {
+  const row = el('label', `check ${cls}`);
+  const box = document.createElement('input');
+  box.type = 'checkbox';
+  box.checked = checked;
+  box.onchange = onToggle;
+  row.append(box, el('span', null, label));
+  return row;
+}
+
+function renderShareList() {
+  const root = $('shareChoose');
+  const scrolled = root.querySelector('.sharelist')?.scrollTop ?? 0;
+  const ids = new Set([...library.presets, ...library.boards].map((x) => x.id));
+  for (const id of [...shareSel]) if (!ids.has(id)) shareSel.delete(id);
+  root.replaceChildren();
+  const groups = shareGroups();
+  if (!groups.length) {
+    root.append(el('div', 'hint', 'Nothing saved yet. Presets and boards you save can be shared from here.'));
+    return;
+  }
+  root.append(el('div', 'hint', 'Tick what to share, then copy it as text to paste into an email or a message.'));
+  const list = el('div', 'sharelist');
+  for (const g of groups) {
+    const gids = g.items.map((x) => x.id);
+    const n = gids.filter((id) => shareSel.has(id)).length;
+    const head = checkRow(g.title, n === gids.length, () => {
+      const on = n !== gids.length;
+      for (const id of gids) { if (on) shareSel.add(id); else shareSel.delete(id); }
+      renderShareList();
+    }, 'group');
+    head.querySelector('input').indeterminate = n > 0 && n < gids.length;
+    list.append(head);
+    for (const x of g.items) {
+      list.append(checkRow(x.name, shareSel.has(x.id), () => {
+        if (shareSel.has(x.id)) shareSel.delete(x.id); else shareSel.add(x.id);
+        renderShareList();
+      }, 'item'));
+    }
+  }
+  root.append(list);
+  list.scrollTop = scrolled;
+  const count = shareSel.size;
+  const bar = el('div', 'bar');
+  const copy = button(count ? `Copy ${shareWhat()} as text` : 'Copy as text', () => {
+    const presets = library.presets.filter((p) => shareSel.has(p.id));
+    const boards = library.boards.filter((b) => shareSel.has(b.id));
+    if (presets.length || boards.length) copyText(L.shareText(presets, boards), shareWhat());
+  }, 'primary');
+  copy.disabled = !count;
+  const everything = count === ids.size;
+  const kinds = listWords([library.presets.length && 'presets', library.boards.length && 'boards'].filter(Boolean));
+  bar.append(copy, button(everything ? 'Select none' : `Select all ${kinds}`, () => {
+    if (everything) shareSel.clear(); else for (const id of ids) shareSel.add(id);
+    renderShareList();
+  }));
+  root.append(bar);
+}
+
+$('sharing').addEventListener('toggle', () => { if ($('sharing').open) renderShareList(); });
+$('addShared').onclick = () => addShared($('shareBox').value);
+$('which').onchange = () => {
+  chosenPath = $('which').value;
+  slot = paradises.find((s) => s.path === chosenPath) ?? slot;
+  void bindSlot(++bindSeq);
+};
+
+// ---- following LUNA ----
+
+function watchRig() {
+  if (!slot || !L.hasPedalControls(slot)) return;
+  const ids = ['amp'];
+  const rig = L.rig(slot);
+  for (const side of L.SIDES) {
+    for (const s of rig.sides[side]) {
+      ids.push(`${side}_${s.n}`, `${side}_${s.n}_power`);
+      if (s.pedal?.key) ids.push(...L.knobIds(slot, side, s.pedal.key));
+    }
+  }
+  const sig = `${slot.path}#${ids.join(',')}`;
+  if (sig === watchedIds) return;
+  watchedIds = sig;
+  runAll(rigOffs);
+  for (const id of ids) {
+    const c = slot.controls.byId(id);
+    if (c) rigOffs.push(c.real.onChange(scheduleRender), c.display.onChange(scheduleRender));
+  }
+}
+
+async function bindSlot(seq) {
+  runAll(slotOffs);
+  runAll(rigOffs);
+  watchedIds = '';
+  if (!slot) { render(); return; }
+  chosenPath = slot.path;
+  render();
+  // A plugin swapped into the same insert (v1 out, v2 in) keeps the slot object, and load()
+  // only fetches once: wait for the new plugin, then fetch its controls again.
+  try { await slot.waitForPlugin(8000, slot.pluginId.value ?? undefined); } catch { /* show what there is */ }
+  if (seq !== bindSeq) return;
+  try { await slot.controls.reload(); } catch { await slot.controls.load(); }
+  if (seq !== bindSeq) return;
+  slotOffs.push(slot.controls.onChange(scheduleRender));
+  render();
+}
+
+async function bindTrack() {
+  const seq = ++bindSeq;
+  runAll(trackOffs);
+  runAll(slotOffs);
+  runAll(rigOffs);
+  watchedIds = '';
+  track = session?.focusedTrack.value ?? null;
+  slot = null;
+  paradises = [];
+  if (!track) { render(); return; }
+  await track.effects.load();
+  if (seq !== bindSeq) return;
+  const rebind = () => { void bindTrack(); };
+  trackOffs.push(track.effects.onChange(rebind), track.name.onChange(scheduleRender));
+  for (const s of track.effectSlots) trackOffs.push(s.pluginId.onChange(rebind));
+  paradises = L.paradiseSlots(track);
+  slot = paradises.find((s) => s.path === chosenPath) ?? paradises[0] ?? null;
+  if (slot !== null && slot.path !== chosenPath) { open = null; saving = null; }
+  await bindSlot(seq);
+}
+
+async function bindSession() {
+  runAll(sessionOffs);
+  session = luna.sessions.current() ?? null;
+  if (!session) { track = null; slot = null; render(); return; }
+  await session.ready();
+  sessionOffs.push(session.focusedTrack.onChange(() => { void bindTrack(); }));
+  await bindTrack();
+}
+
+// The page stays loaded while the panel is closed (LUNA keeps browser Add Ons running hidden),
+// so after an update it needs a reload: the header shows the version and a reload button.
+$('reload').onclick = () => location.reload();
+fetch('manifest.json').then((r) => r.json()).then((m) => { $('ver').textContent = `v${m.version}`; }, () => {});
+
+async function connect() {
+  updateCount();
+  for (;;) {
+    try {
+      luna = await Luna.connect();
+      // Before anything loads: keeps the SDK's copy of the session quick to update. Without it,
+      // taking Paradise off a track froze the panel for minutes in a big session (12/4).
+      if (!L.indexStore(luna.store)) console.warn('indexStore: the SDK store is not as expected; left as it is');
+      break;
+    } catch (e) {
+      $('where').textContent = e instanceof Luna.NotRunning ? 'waiting for LUNA...' : e.message;
+      await new Promise((r) => setTimeout(r, 1500));
+    }
+  }
+  Luna.bindShortcuts(luna);
+  await luna.sessions.ready();
+  luna.sessions.focused.onChange(bindSession);
+  luna.sessions.items.onChange(bindSession);
+  luna.status.onChange(() => {
+    if (luna.status.value === 'disconnected') $('where').textContent = 'reconnecting...';
+  });
+  await bindSession();
+}
+
+connect();

@@ -1,0 +1,550 @@
+// Pedal Presets: logic that does not touch the DOM, so tests can exercise it against Luna.MockEngine.
+//
+// Paradise Guitar Studio, inside LUNA, names every knob of every pedal: `prefx_big_fuzz_sustain`
+// is the Big Fuzz's Sustain knob when the Big Fuzz sits before the amp, `postfx_big_fuzz_sustain`
+// the same knob after the amp. The knobs belong to the pedal type and the side, not to a slot,
+// so a pedal's settings go wherever the pedal is. Which pedal sits in each slot is the control
+// `prefx_1`..`prefx_5` / `postfx_1`..`postfx_5`, a number (0 is an empty slot); the amp is `amp`.
+// The numbers below were read from Paradise v1 (1.0.4)'s 333 factory presets on 12/4/26.
+// Paradise v2 (uaudio_paradise_guitar_studio_v2) keeps 1-26 and adds 27-31, read from the pedal
+// list v2 gives LUNA and the knob names in its 528 factory presets (12/4/26); same knob names.
+
+const PEDALS_V1 = [
+  null, // 0: empty slot
+  'big_fuzz', 'gold_overdrive', 'nashville_overdrive', 'raw_distortion', 'ts_overdrive',
+  'vintage_fuzz', 'blue_flanger', 'brigade_chorus', 'micropitch_shifter', 'multi_chorus',
+  'orange_phaser', 'trem_65', 'vintage_vibrato', '1176_compressor', 'red_comp',
+  'memory_delay', 'digital_delay', 'ep_iii_tape_echo', 'pitch_shift_delay', 'digital_reverb',
+  'plate_140_reverb', 'reverb_224', 'drip_spring_65_reverb', '10_band_graphic_eq', 'studio_eq',
+  'volume_pedal',
+];
+const PEDALS = [...PEDALS_V1, 'filtron', 'tone_boost', 'gate_pedal', 'reverse_delay', 'shimmer_reverb'];
+const AMPS_V1 = ['dream', 'enigmatic', 'lion', 'ruby', 'showtime', 'woodrow'];
+const AMPS = [...AMPS_V1, 'knuckles', 'anti', 'alchemy', 'beast'];
+
+const PEDAL_NAMES = {
+  big_fuzz: 'Big Fuzz', gold_overdrive: 'Gold Overdrive', nashville_overdrive: 'Nashville Overdrive',
+  raw_distortion: 'RAW Distortion', ts_overdrive: 'TS Overdrive', vintage_fuzz: 'Vintage Fuzz',
+  blue_flanger: 'Blue Flanger', brigade_chorus: 'Brigade Chorus', micropitch_shifter: 'MicroPitch Shifter',
+  multi_chorus: 'Multi Chorus', orange_phaser: 'Orange Phaser', trem_65: "Trem '65",
+  vintage_vibrato: 'Vintage Vibrato', '1176_compressor': '1176 Compressor', red_comp: 'Red Comp',
+  memory_delay: 'Memory Delay', digital_delay: 'Digital Delay', ep_iii_tape_echo: 'EP-III Tape Echo',
+  pitch_shift_delay: 'Pitch Shift Delay', digital_reverb: 'Digital Reverb', plate_140_reverb: 'Plate 140 Reverb',
+  reverb_224: '224 Reverb', drip_spring_65_reverb: "Drip Spring '65", '10_band_graphic_eq': '10-Band Graphic EQ',
+  studio_eq: 'Studio EQ', volume_pedal: 'Volume Pedal',
+  filtron: 'Fil-Tron', tone_boost: 'Tone Boost', gate_pedal: 'Gate', reverse_delay: 'Reverse Delay', shimmer_reverb: 'Shimmer Reverb',
+};
+
+const SIDES = ['prefx', 'postfx'];
+const SIDE_NAMES = { prefx: 'before the amp', postfx: 'after the amp' };
+const SLOTS_PER_SIDE = 5;
+const PARADISE = /paradise_guitar_studio/i;
+const STORAGE_KEY = 'com.neilsattin.pedal_presets:library';
+const SHARE_TAG = 'pedalPresets';
+
+const titleCase = (s) => s.split('_').map((w) => (/^\d/.test(w) ? w : w.charAt(0).toUpperCase() + w.slice(1))).join(' ');
+const isNumberText = (s) => typeof s === 'string' && /^\s*-?\d+(\.\d+)?\s*$/.test(s);
+const close = (a, b) => (typeof a === 'number' && typeof b === 'number' ? Math.abs(a - b) < 1e-4 : a === b);
+
+const AddOnLogic = {
+  PEDALS_V1, PEDALS, AMPS_V1, AMPS, SIDES, SIDE_NAMES, SLOTS_PER_SIDE, STORAGE_KEY,
+
+  /** Is this insert slot a Paradise Guitar Studio (v1 or, by name, v2)? */
+  isParadise(slot) {
+    return !slot.isEmpty && PARADISE.test(slot.pluginId.value ?? '');
+  },
+
+  /** Every Paradise on a track, in slot order. Call `await track.effects.load()` first. */
+  paradiseSlots(track) {
+    return track ? track.effectSlots.filter((s) => AddOnLogic.isParadise(s)) : [];
+  },
+
+  /** A live control of the slot by its id, or undefined. */
+  control(slot, id) {
+    const c = slot.controls.byId(id);
+    return c && c.initialized.value !== null ? c : undefined;
+  },
+
+  /**
+   * Whether control `c` takes value `v`: a stepped control (a pedal selector, a switch) only takes
+   * one of its own steps. v1's selectors stop at 26 (Volume), so a board saved on Paradise 2 with a
+   * Reverse Delay (30) in it is refused by LUNA ("uasrv.invalid_value") on v1 (12/4).
+   */
+  accepts(c, v) {
+    const steps = c?.discrete?.value === true ? c.realValues?.value : undefined;
+    if (!Array.isArray(steps) || !steps.length) return true;
+    return steps.some((x) => (typeof x === 'boolean' || typeof v === 'boolean') ? Boolean(x) === Boolean(v) : close(x, v));
+  },
+
+  /** Write `v` to control `c`, saying which control it was if LUNA refuses it. */
+  async write(c, v, what) {
+    try {
+      await c.real.set(v);
+    } catch (e) {
+      throw new Error(`Paradise refused ${what} = ${v} (${e.code ?? e.message})`);
+    }
+  },
+
+  /** The pedals of a saved board this Paradise has no place for: `[{ n, name, v2 }]`. */
+  unavailablePedals(slot, side, slots) {
+    const out = [];
+    for (const s of slots ?? []) {
+      if (!s.sel) continue;
+      const sel = AddOnLogic.control(slot, `${side}_${s.n}`);
+      if (sel && !AddOnLogic.accepts(sel, s.sel)) {
+        out.push({ n: s.n, name: s.name ?? (s.pedal ? AddOnLogic.pedalName(s.pedal) : `pedal ${s.sel}`), v2: s.sel >= PEDALS_V1.length });
+      }
+    }
+    return out;
+  },
+
+  /** True once the slot's controls carry Paradise's pedal names (`prefx_1` and friends). */
+  hasPedalControls(slot) {
+    return Boolean(AddOnLogic.control(slot, 'prefx_1') && AddOnLogic.control(slot, 'postfx_1'));
+  },
+
+  pedalName(key) {
+    return PEDAL_NAMES[key] ?? titleCase(key);
+  },
+
+  knobName(knob) {
+    return titleCase(knob).replace(/\bEq\b/g, 'EQ').replace(/\bHz\b/g, 'Hz');
+  },
+
+  /** The pedal in one slot: `{ key, name }`, `null` for an empty slot, `{ key: null, name }` when not recognised. */
+  pedalInSlot(slot, side, n) {
+    const sel = AddOnLogic.control(slot, `${side}_${n}`);
+    if (!sel) return { key: null, name: 'unknown' };
+    const idx = Number(sel.real.value);
+    if (idx === 0) return null;
+    const display = sel.display.value;
+    const key = PEDALS[idx] ?? AddOnLogic.keyFromName(slot, side, display);
+    const name = display && !isNumberText(display) ? display : key ? AddOnLogic.pedalName(key) : `pedal ${idx}`;
+    return { key: key && AddOnLogic.knobIds(slot, side, key).length ? key : null, name };
+  },
+
+  /** For a pedal the table does not know (a newer Paradise): try its displayed name as the key. */
+  keyFromName(slot, side, display) {
+    if (!display || isNumberText(display)) return null;
+    const key = display.toLowerCase().replace(/['’]/g, '').replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+    return key && AddOnLogic.knobIds(slot, side, key).length ? key : null;
+  },
+
+  /** Ids of a pedal's knob controls on one side, e.g. `prefx_big_fuzz_sustain`. */
+  knobIds(slot, side, key) {
+    const prefix = `${side}_${key}_`;
+    const longer = PEDALS.filter((k) => k && k !== key && k.startsWith(`${key}_`)).map((k) => `${side}_${k}_`);
+    return slot.controls.items
+      .filter((c) => c.id.startsWith(prefix) && c.initialized.value !== null && !longer.some((p) => c.id.startsWith(p)))
+      .map((c) => c.id);
+  },
+
+  /** The amp chosen in this Paradise: `{ key, name }`. */
+  amp(slot) {
+    const c = AddOnLogic.control(slot, 'amp');
+    if (!c) return { key: null, name: 'unknown amp' };
+    const key = AMPS[Number(c.real.value)] ?? null;
+    const display = c.display.value;
+    return { key, name: display && !isNumberText(display) ? display : key ? titleCase(key) : `amp ${c.real.value}` };
+  },
+
+  /** The whole rig as plain data: both sides' five slots and the amp. */
+  rig(slot) {
+    const sides = {};
+    for (const side of SIDES) {
+      sides[side] = [];
+      for (let n = 1; n <= SLOTS_PER_SIDE; n++) {
+        const pedal = AddOnLogic.pedalInSlot(slot, side, n);
+        const power = AddOnLogic.control(slot, `${side}_${n}_power`);
+        sides[side].push({ side, n, pedal, on: power ? Boolean(power.real.value) : true });
+      }
+    }
+    return { sides, amp: AddOnLogic.amp(slot) };
+  },
+
+  /** A pedal's current knob values: `{ knob: { real, display } }`. */
+  capture(slot, side, key) {
+    const values = {};
+    for (const id of AddOnLogic.knobIds(slot, side, key)) {
+      const c = slot.controls.byId(id);
+      values[id.slice(side.length + key.length + 2)] = { real: c.real.value, display: c.display.value ?? String(c.real.value) };
+    }
+    return values;
+  },
+
+  /** True when every knob in `saved` matches `current`. */
+  sameValues(current, saved) {
+    const knobs = Object.keys(saved ?? {});
+    return knobs.length > 0 && knobs.every((k) => current[k] !== undefined && close(current[k].real, saved[k].real));
+  },
+
+  /**
+   * Put saved knob values on a pedal, as one undo step. Only knobs that differ are written.
+   * Returns `{ written, missing }`: knob names written, and saved knobs this Paradise lacks.
+   */
+  async apply(session, slot, side, key, values, label = 'Pedal Preset') {
+    const written = [];
+    const missing = [];
+    const changes = [];
+    for (const [knob, v] of Object.entries(values)) {
+      const c = AddOnLogic.control(slot, `${side}_${key}_${knob}`);
+      if (!c || !AddOnLogic.accepts(c, v.real)) { missing.push(knob); continue; }
+      if (!close(c.real.value, v.real)) changes.push([c, knob, v.real]);
+    }
+    if (changes.length) {
+      await session.transaction(label, async () => {
+        for (const [c, knob, real] of changes) {
+          await AddOnLogic.write(c, real, `${AddOnLogic.pedalName(key)} ${AddOnLogic.knobName(knob)}`);
+          written.push(knob);
+        }
+      });
+    }
+    return { written, missing };
+  },
+
+  /** "Sustain 6.7 · Tone 4.5 · Volume 5.7" */
+  summary(values) {
+    return Object.entries(values ?? {}).map(([k, v]) => `${AddOnLogic.knobName(k)} ${v.display ?? v.real}`).join(' · ');
+  },
+
+  // ---- boards: one side of the rig (before or after the amp) as a whole ----
+
+  /** One side as a board: each slot's pedal number, its on/off switch, and the pedal's settings. */
+  captureBoard(slot, side) {
+    const slots = [];
+    for (let n = 1; n <= SLOTS_PER_SIDE; n++) {
+      const sel = AddOnLogic.control(slot, `${side}_${n}`);
+      const power = AddOnLogic.control(slot, `${side}_${n}_power`);
+      const pedal = AddOnLogic.pedalInSlot(slot, side, n);
+      slots.push({
+        n,
+        sel: sel ? Number(sel.real.value) : 0,
+        pedal: pedal?.key ?? null,
+        name: pedal?.name ?? null,
+        on: power ? Boolean(power.real.value) : true,
+        values: pedal?.key ? AddOnLogic.capture(slot, side, pedal.key) : {},
+      });
+    }
+    return slots;
+  },
+
+  /** True when a side's current slots match a saved board: same pedals in the same slots, same on/off, same settings. */
+  sameBoard(current, saved) {
+    if (!Array.isArray(saved) || !Array.isArray(current) || saved.length !== current.length) return false;
+    return saved.every((s, i) => {
+      const c = current[i];
+      if (!c || c.sel !== s.sel) return false;
+      if (s.sel === 0) return true;
+      if (c.on !== s.on) return false;
+      return Object.keys(s.values ?? {}).every((k) => c.values?.[k] !== undefined && close(c.values[k].real, s.values[k].real));
+    });
+  },
+
+  /**
+   * Put a saved board on one side, as one undo step: pedals into their slots, on/off, then settings.
+   * A pedal that changes slot has all its settings written (in case Paradise resets a pedal it puts
+   * in a slot); otherwise only settings that differ. A pedal this Paradise doesn't have (a Paradise 2
+   * pedal on v1) leaves its slot empty and is listed in `unavailable`; a setting it can't take is
+   * listed in `missing`. Returns `{ written, missing, unavailable }`.
+   */
+  async applyBoard(session, slot, side, slots, label = 'Pedal Board') {
+    const writes = [];
+    const missing = [];
+    const moved = new Set();
+    const unavailable = AddOnLogic.unavailablePedals(slot, side, slots);
+    const left = new Set(unavailable.map((u) => u.n));
+    for (const s of slots) {
+      const sel = AddOnLogic.control(slot, `${side}_${s.n}`);
+      if (!sel) { missing.push(`slot ${s.n}`); continue; }
+      const want = left.has(s.n) ? 0 : s.sel;
+      if (Number(sel.real.value) !== want) { writes.push([sel, want, `slot ${s.n}`]); if (s.pedal && want) moved.add(s.pedal); }
+      if (want === 0) continue;
+      const power = AddOnLogic.control(slot, `${side}_${s.n}_power`);
+      if (power && Boolean(power.real.value) !== Boolean(s.on)) {
+        writes.push([power, typeof power.real.value === 'boolean' ? Boolean(s.on) : (s.on ? 1 : 0), `slot ${s.n} on/off`]);
+      }
+    }
+    for (const s of slots) {
+      if (!s.pedal || left.has(s.n)) continue;
+      for (const [knob, v] of Object.entries(s.values ?? {})) {
+        const c = AddOnLogic.control(slot, `${side}_${s.pedal}_${knob}`);
+        const what = `${AddOnLogic.pedalName(s.pedal)} ${AddOnLogic.knobName(knob)}`;
+        if (!c || !AddOnLogic.accepts(c, v.real)) { missing.push(what); continue; }
+        if (moved.has(s.pedal) || !close(c.real.value, v.real)) writes.push([c, v.real, what]);
+      }
+    }
+    if (writes.length) {
+      await session.transaction(label, async () => {
+        for (const [c, v, what] of writes) await AddOnLogic.write(c, v, what);
+      });
+    }
+    return { written: writes.length, missing, unavailable };
+  },
+
+  /** "Big Fuzz · Drip Spring '65 (off)" */
+  boardSummary(slots) {
+    const names = (slots ?? []).filter((s) => s.sel !== 0).map((s) => `${s.name ?? (s.pedal ? AddOnLogic.pedalName(s.pedal) : `pedal ${s.sel}`)}${s.on ? '' : ' (off)'}`);
+    return names.length ? names.join(' · ') : 'No pedals';
+  },
+
+  isBoard(b) {
+    return Boolean(b && typeof b.name === 'string' && SIDES.includes(b.side) && Array.isArray(b.slots)
+      && b.slots.every((s) => s && typeof s.n === 'number' && typeof s.sel === 'number' && (!s.values || typeof s.values === 'object'))
+      && (b.notes === undefined || b.notes === null || typeof b.notes === 'string'));
+  },
+
+  /** A side's boards, by name. */
+  boardsFor(library, side) {
+    return (library.boards ?? []).filter((b) => b.side === side)
+      .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
+  },
+
+  /** The saved board this side is on right now, if it matches one exactly. */
+  matchingBoard(library, side, current) {
+    return AddOnLogic.boardsFor(library, side).find((b) => AddOnLogic.sameBoard(current, b.slots));
+  },
+
+  uniqueBoardName(library, side, name, exceptId) {
+    const taken = new Set((library.boards ?? []).filter((b) => b.side === side && b.id !== exceptId).map((b) => b.name.toLowerCase()));
+    if (!taken.has(name.toLowerCase())) return name;
+    for (let i = 2; ; i++) if (!taken.has(`${name} ${i}`.toLowerCase())) return `${name} ${i}`;
+  },
+
+  /** Save a new board; returns `[library, board]`. */
+  addBoard(library, { side, name, slots, amp, plugin, notes }) {
+    const now = new Date().toISOString();
+    const fallback = side === 'prefx' ? 'Before board' : 'After board';
+    const board = {
+      id: `b_${AddOnLogic.newId().slice(2)}`, side, name: AddOnLogic.uniqueBoardName(library, side, (name ?? '').trim() || fallback),
+      slots, notes: (notes ?? '').trim(), amp: amp ?? null, plugin: plugin ?? null, created: now, updated: now,
+    };
+    return [{ ...library, boards: [...(library.boards ?? []), board] }, board];
+  },
+
+  /** Replace a board's slots (and the amp it was saved on). Name and notes are kept. */
+  updateBoard(library, id, { slots, amp }) {
+    const now = new Date().toISOString();
+    return { ...library, boards: (library.boards ?? []).map((b) => (b.id === id ? { ...b, slots, amp: amp ?? b.amp, updated: now } : b)) };
+  },
+
+  renameBoard(library, id, name) {
+    const b = (library.boards ?? []).find((x) => x.id === id);
+    if (!b || !name.trim()) return library;
+    const unique = AddOnLogic.uniqueBoardName(library, b.side, name.trim(), id);
+    return { ...library, boards: library.boards.map((x) => (x.id === id ? { ...x, name: unique } : x)) };
+  },
+
+  // ---- the library (plain data; main.js keeps it in localStorage) ----
+
+  emptyLibrary() {
+    return { version: 1, presets: [], boards: [] };
+  },
+
+  parseLibrary(text) {
+    try {
+      const lib = JSON.parse(text ?? '');
+      if (lib && Array.isArray(lib.presets)) {
+        return { version: 1, presets: lib.presets.filter(AddOnLogic.isPreset), boards: (Array.isArray(lib.boards) ? lib.boards : []).filter(AddOnLogic.isBoard) };
+      }
+    } catch { /* fall through */ }
+    return AddOnLogic.emptyLibrary();
+  },
+
+  isPreset(p) {
+    return Boolean(p && typeof p.pedal === 'string' && typeof p.name === 'string' && p.values && typeof p.values === 'object'
+      && SIDES.includes(p.side) && Object.values(p.values).every((v) => v && 'real' in v)
+      && (p.notes === undefined || p.notes === null || typeof p.notes === 'string'));
+  },
+
+  newId() {
+    return `p_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
+  },
+
+  /** A pedal's presets, by name. */
+  presetsFor(library, key) {
+    return library.presets.filter((p) => p.pedal === key)
+      .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
+  },
+
+  /** The saved preset this pedal is on right now, if its knobs match one exactly. */
+  matching(library, key, current) {
+    return AddOnLogic.presetsFor(library, key).find((p) => AddOnLogic.sameValues(current, p.values));
+  },
+
+  /** A name not yet used for this pedal: "Name", else "Name 2", "Name 3"... */
+  uniqueName(library, key, name, exceptId) {
+    const taken = new Set(library.presets.filter((p) => p.pedal === key && p.id !== exceptId).map((p) => p.name.toLowerCase()));
+    if (!taken.has(name.toLowerCase())) return name;
+    for (let i = 2; ; i++) if (!taken.has(`${name} ${i}`.toLowerCase())) return `${name} ${i}`;
+  },
+
+  /** Save a new preset; returns `[library, preset]`. */
+  addPreset(library, { pedal, side, name, values, amp, plugin, notes }) {
+    const now = new Date().toISOString();
+    const preset = {
+      id: AddOnLogic.newId(), pedal, side, name: AddOnLogic.uniqueName(library, pedal, (name ?? '').trim() || AddOnLogic.pedalName(pedal)),
+      values, notes: (notes ?? '').trim(), amp: amp ?? null, plugin: plugin ?? null, created: now, updated: now,
+    };
+    return [{ ...library, presets: [...library.presets, preset] }, preset];
+  },
+
+  /** Replace a preset's knob values (and the amp it was saved on). Notes are kept unless new ones are given. */
+  updatePreset(library, id, { values, amp, side, notes }) {
+    const now = new Date().toISOString();
+    const newNotes = (notes ?? '').trim();
+    return { ...library, presets: library.presets.map((p) => (p.id === id
+      ? { ...p, values, amp: amp ?? p.amp, side: side ?? p.side, notes: newNotes || (p.notes ?? ''), updated: now } : p)) };
+  },
+
+  /** Set (or clear) a preset's or a board's notes. */
+  setNotes(library, id, notes) {
+    const set = (p) => (p.id === id ? { ...p, notes: (notes ?? '').trim() } : p);
+    return { ...library, presets: library.presets.map(set), boards: (library.boards ?? []).map(set) };
+  },
+
+  /** The first line of a preset's notes, for the list. */
+  notesLine(p) {
+    return (p.notes ?? '').split('\n').map((l) => l.trim()).find(Boolean) ?? '';
+  },
+
+  renamePreset(library, id, name) {
+    const p = library.presets.find((x) => x.id === id);
+    if (!p || !name.trim()) return library;
+    const unique = AddOnLogic.uniqueName(library, p.pedal, name.trim(), id);
+    return { ...library, presets: library.presets.map((x) => (x.id === id ? { ...x, name: unique } : x)) };
+  },
+
+  /** Delete a preset or a board. */
+  deletePreset(library, id) {
+    return { ...library, presets: library.presets.filter((p) => p.id !== id), boards: (library.boards ?? []).filter((b) => b.id !== id) };
+  },
+
+  // ---- sharing: presets and boards as text, to paste into a message and back ----
+
+  shareText(presets, boards = []) {
+    const clean = presets.map(({ pedal, side, name, values, notes, amp, plugin }) => ({ pedal, side, name, values, notes: notes ?? '', amp, plugin }));
+    const out = { [SHARE_TAG]: 1, presets: clean };
+    if (boards.length) out.boards = boards.map(({ side, name, slots, notes, amp, plugin }) => ({ side, name, slots, notes: notes ?? '', amp, plugin }));
+    // A plain first line, so whoever receives it knows what it is. readShared reads from the
+    // first "{", so the line (which never holds one) is skipped on the way back in.
+    const n = (k, word) => `${k} ${word}${k === 1 ? '' : 's'}`;
+    const what = [presets.length && n(presets.length, 'preset'), boards.length && n(boards.length, 'board')].filter(Boolean).join(', ');
+    return `Pedal Presets for Paradise Guitar Studio: ${what}. Paste all of this into the Sharing box in Pedal Presets and press Add.\n${JSON.stringify(out)}`;
+  },
+
+  /** Read shared text. Returns `{ presets, boards }` or `{ error }`. */
+  readShared(text) {
+    let data;
+    try {
+      const s = String(text ?? '');
+      data = JSON.parse(s.slice(s.indexOf('{'), s.lastIndexOf('}') + 1));
+    } catch {
+      return { error: "That isn't shared Pedal Presets text." };
+    }
+    const list = Array.isArray(data?.presets) ? data.presets : AddOnLogic.isPreset(data) ? [data] : null;
+    const boardList = Array.isArray(data?.boards) ? data.boards : [];
+    if (!list && !boardList.length) return { error: "That isn't shared Pedal Presets text." };
+    const presets = (list ?? []).filter(AddOnLogic.isPreset);
+    const boards = boardList.filter(AddOnLogic.isBoard);
+    if (!presets.length && !boards.length) return { error: 'No presets found in that text.' };
+    return { presets, boards };
+  },
+
+  /** Add shared boards; one already there (same side and same board) is skipped. Returns `[library, added, skipped]`. */
+  importBoards(library, boards) {
+    let lib = library;
+    let added = 0;
+    let skipped = 0;
+    for (const b of boards ?? []) {
+      const dup = (lib.boards ?? []).some((x) => x.side === b.side && AddOnLogic.sameBoard(b.slots, x.slots) && AddOnLogic.sameBoard(x.slots, b.slots));
+      if (dup) { skipped++; continue; }
+      [lib] = AddOnLogic.addBoard(lib, b);
+      added++;
+    }
+    return [lib, added, skipped];
+  },
+
+  /** Add shared presets to the library; one already there (same pedal and knobs) is skipped. Returns `[library, added, skipped]`. */
+  importPresets(library, presets) {
+    let lib = library;
+    let added = 0;
+    let skipped = 0;
+    for (const p of presets) {
+      const dup = lib.presets.some((x) => x.pedal === p.pedal && AddOnLogic.sameValues(p.values, x.values) && AddOnLogic.sameValues(x.values, p.values));
+      if (dup) { skipped++; continue; }
+      [lib] = AddOnLogic.addPreset(lib, p);
+      added++;
+    }
+    return [lib, added, skipped];
+  },
+
+  /**
+   * Make the SDK's copy of the session cheap to keep, on `store` (luna.store), before anything
+   * loads. Taken from Swipe Comping. Two changes, inside the page:
+   *
+   * 1. The Store's `forget`, run for every node LUNA reports removed, scans every value it holds,
+   *    five times over. A big session with warped takes holds about 690,000, so each removal took
+   *    60 ms in a plain browser and longer inside LUNA, and taking Paradise off a track (hundreds
+   *    of controls) froze the panel for minutes. Here the Store keeps an index of which values sit
+   *    under which node, and `forget` visits only the removed subtree.
+   * 2. With `skipWarpMarkers`, the markers under a clip's `warps` are left out of the copy. This
+   *    panel never reads them, and in a session with warped takes they are most of its size.
+   *
+   * Returns false, changing nothing, if the Store isn't shaped as expected.
+   */
+  indexStore(store, { skipWarpMarkers = true } = {}) {
+    if (!store || store.swipeIndexed) return !!store?.swipeIndexed;
+    const ok = store.cells instanceof Map && store.confirmed instanceof Map && store.childCells instanceof Map
+      && store.loaded instanceof Map && store.propertied instanceof Set
+      && ['forget', 'apply', 'applyEvent'].every((f) => typeof store[f] === 'function');
+    if (!ok) return false;
+    const kids = new Map();   // node path -> Set of child node paths
+    const keysOf = new Map(); // node path -> Set of its property keys (`${node}/${name}`), in cells and confirmed
+    const parentOf = (p) => { const i = p.lastIndexOf('/'); return i > 0 ? p.slice(0, i) : i === 0 && p.length > 1 ? '/' : undefined; };
+    const register = (n) => {
+      if (kids.has(n)) return;
+      kids.set(n, new Set());
+      const up = parentOf(n);
+      if (up !== undefined) { register(up); kids.get(up).add(n); }
+    };
+    const addKey = (k) => {
+      const n = parentOf(k);
+      if (n === undefined) return;
+      register(n);
+      let s = keysOf.get(n);
+      if (!s) keysOf.set(n, (s = new Set()));
+      s.add(k);
+    };
+    class KeyMap extends Map { set(k, v) { if (!this.has(k)) addKey(k); return super.set(k, v); } }
+    class NodeMap extends Map { set(k, v) { if (!this.has(k)) register(k); return super.set(k, v); } }
+    class NodeSet extends Set { add(k) { if (!this.has(k)) register(k); return super.add(k); } }
+    store.cells = new KeyMap(store.cells);
+    store.confirmed = new KeyMap(store.confirmed);
+    store.childCells = new NodeMap(store.childCells);
+    store.loaded = new NodeMap(store.loaded);
+    store.propertied = new NodeSet(store.propertied);
+    store.forget = function forget(nodePath) {
+      const stack = [nodePath];
+      while (stack.length) {
+        const n = stack.pop();
+        const ks = keysOf.get(n);
+        if (ks) { for (const k of ks) { this.cells.delete(k); this.confirmed.delete(k); } keysOf.delete(n); }
+        this.childCells.delete(n); this.loaded.delete(n); this.propertied.delete(n);
+        const c = kids.get(n);
+        if (c) { for (const x of c) stack.push(x); kids.delete(n); }
+      }
+      const up = parentOf(nodePath);
+      if (up !== undefined) kids.get(up)?.delete(nodePath);
+    };
+    if (skipWarpMarkers) {
+      const marker = /\/clips\/[^/]+\/warps\/[^/]/;
+      const apply = store.apply, applyEvent = store.applyEvent;
+      store.apply = function (path, ...rest) { if (!marker.test(path)) return apply.call(this, path, ...rest); };
+      store.applyEvent = function (event) { if (!marker.test(event?.path ?? '')) return applyEvent.call(this, event); };
+    }
+    store.swipeIndexed = true;
+    return true;
+  },
+};
+
+globalThis.AddOnLogic = AddOnLogic;
