@@ -32,6 +32,10 @@ Studio. The panel shows that Paradise as it is set up:
 the five pedal slots before the amp, the amp, and the five slots after it. It follows the track
 you select in LUNA.
 
+Pedal Presets opens as a panel beside the Timeline. The switch in its header moves it into its own
+window, which floats above LUNA's other pages. That's the way to use it with the standalone
+Paradise Guitar Studio, which fills LUNA's main window. LUNA remembers where you last had it.
+
 **Pedal presets**
 
 - **Save** stores the pedal's current settings under a name, with an optional note (the song, the
