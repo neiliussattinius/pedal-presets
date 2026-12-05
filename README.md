@@ -24,19 +24,36 @@ Any one of these:
 - In LUNA's Add On showcase, import this repo by its address,
   `https://github.com/neiliussattinius/pedal-presets`. LUNA reads the latest release.
 
-Then open Pedal Presets from LUNA's Add Ons menu. It opens as a panel beside your session. LUNA may
-need a relaunch before a newly installed Add On shows in the menu.
+LUNA may need a relaunch before a newly installed Add On shows in its Add Ons menu.
+
+## Opening it
+
+On the Timeline (or the Mixer), choose Pedal Presets from LUNA's Add Ons menu, under Browsers. It
+opens docked in the side panel beside the Timeline. Select a track with Paradise Guitar Studio on
+it: the panel shows that Paradise as it is set up, the five pedal slots before the amp, the amp, and
+the five slots after it. It follows the track you select in LUNA.
+
+That's all you need with Paradise on a track. If you'd rather have Pedal Presets in its own window,
+set **Show as** at the top of the panel to floating; it then floats above LUNA's pages, and you can
+set it back to docked any time. LUNA remembers your choice.
+
+## With Paradise Guitar Studio's standalone mode
+
+The standalone fills LUNA's main window, where the docked panel can't show. So here floating isn't
+optional: detach the panel first.
+
+1. Go to the Timeline view. That's where Pedal Presets starts, docked beside the Timeline, and
+   the only place LUNA lets you open it at first (Add Ons menu, Browsers; the item is greyed out
+   on other pages, the standalone included).
+2. At the top of the panel, set **Show as** to floating. Pedal Presets detaches into its own
+   window.
+3. Open the standalone Paradise Guitar Studio. The Pedal Presets window floats next to it and
+   shows the standalone's Paradise, with all your presets and boards.
+
+LUNA remembers that you floated it, so you only do this once. Floating, it's listed under Windows
+in the Add Ons menu, so after that you can open it from the standalone too.
 
 ## Using it
-
-Select a track with Paradise Guitar Studio on it, or open LUNA's standalone Paradise Guitar
-Studio. The panel shows that Paradise as it is set up:
-the five pedal slots before the amp, the amp, and the five slots after it. It follows the track
-you select in LUNA.
-
-Pedal Presets opens as a panel beside the Timeline. The switch in its header moves it into its own
-window, which floats above LUNA's other pages. That's the way to use it with the standalone
-Paradise Guitar Studio, which fills LUNA's main window. LUNA remembers where you last had it.
 
 ![The Pedal Presets panel: a Big Fuzz's saved presets, a Gold Overdrive changed after loading a preset, and the boards after the amp](docs/screenshots.png)
 
@@ -81,7 +98,8 @@ their text into the box and press **Add what's pasted**.
 **Where your presets are kept**
 
 In LUNA on this computer, in the Add On's own storage, not in the session: they're there in every
-session. They stay through updates of Pedal Presets. To keep a copy somewhere else, select everything in Sharing and save the copied text.
+session. They stay through updates of Pedal Presets. To keep a copy somewhere else, select
+everything in Sharing and save the copied text.
 
 **After an update**
 
