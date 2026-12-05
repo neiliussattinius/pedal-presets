@@ -178,14 +178,13 @@ function renderHeader() {
   const which = $('which');
   if (!session) { where.textContent = 'No session open'; which.hidden = true; return; }
   if (!track) { where.textContent = session.name.value ?? ''; which.hidden = true; return; }
-  const insertNo = (s) => Number(String(s.id).replace('effect_', '')) + 1;
   where.textContent = slot
-    ? `${track.name.value ?? 'Track'} · ${slot.pluginName.value ?? 'Paradise Guitar Studio'}, insert ${insertNo(slot)}`
+    ? `${track.name.value ?? 'Track'} · ${slot.pluginName.value ?? 'Paradise Guitar Studio'}, ${L.insertLabel(slot)}`
     : (track.name.value ?? 'Track');
   which.hidden = paradises.length < 2;
   if (paradises.length > 1) {
     which.replaceChildren(...paradises.map((s) => {
-      const o = el('option', null, `Paradise on insert ${insertNo(s)}`);
+      const o = el('option', null, `Paradise on ${L.insertLabel(s)}`);
       o.value = s.path;
       o.selected = s === slot;
       return o;
@@ -891,7 +890,7 @@ async function bindTrack() {
   if (seq !== bindSeq) return;
   const rebind = () => { void bindTrack(); };
   trackOffs.push(track.effects.onChange(rebind), track.name.onChange(scheduleRender));
-  for (const s of track.effectSlots) trackOffs.push(s.pluginId.onChange(rebind));
+  for (const s of L.pluginSlots(track)) trackOffs.push(s.pluginId.onChange(rebind));
   paradises = L.paradiseSlots(track);
   slot = paradises.find((s) => s.path === chosenPath) ?? paradises[0] ?? null;
   if (slot !== null && slot.path !== chosenPath) { open = null; saving = null; }

@@ -54,9 +54,27 @@ const AddOnLogic = {
     return !slot.isEmpty && PARADISE.test(slot.pluginId.value ?? '');
   },
 
+  /**
+   * The insert slots that can hold Paradise: the eight effect inserts, then the four record inserts
+   * (LUNA's standalone Paradise Guitar Studio puts Paradise on its track's `record_fx_0`).
+   */
+  pluginSlots(track) {
+    if (!track) return [];
+    const num = (s) => Number(String(s.id).replace(/\D+/g, ''));
+    const record = track.effects.items.filter((e) => /^record_fx_\d+$/.test(String(e.id))).sort((a, b) => num(a) - num(b));
+    return [...track.effectSlots, ...record];
+  },
+
   /** Every Paradise on a track, in slot order. Call `await track.effects.load()` first. */
   paradiseSlots(track) {
-    return track ? track.effectSlots.filter((s) => AddOnLogic.isParadise(s)) : [];
+    return AddOnLogic.pluginSlots(track).filter((s) => AddOnLogic.isParadise(s));
+  },
+
+  /** "insert 1" for effect_0, "Record FX 1" for record_fx_0. */
+  insertLabel(slot) {
+    const m = /^(effect|record_fx)_(\d+)$/.exec(String(slot?.id ?? ''));
+    if (!m) return String(slot?.id ?? '');
+    return m[1] === 'effect' ? `insert ${Number(m[2]) + 1}` : `Record FX ${Number(m[2]) + 1}`;
   },
 
   /** A live control of the slot by its id, or undefined. */

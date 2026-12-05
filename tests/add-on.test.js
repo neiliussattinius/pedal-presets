@@ -54,6 +54,26 @@ async function connected({ pre = [1, 0, 0, 0, 23], post = [12, 0, 0, 0, 0], amp 
 }
 
 describe('finding Paradise', () => {
+  it('finds Paradise on a record insert, where LUNA\'s standalone Paradise puts it', async () => {
+    const engine = new Luna.MockEngine();
+    engine.addSession('abc', { name: 'Untitled 1', tracks: ['Paradise Guitar Studio'] });
+    engine.addPlugin(PARADISE, { name: 'Paradise Guitar Studio', categories: ['Guitar'] });
+    await engine.settled();
+    const luna = await Luna.connect({ port_: engine.port() });
+    const session = await luna.session();
+    const track = session.visibleTracks[0];
+    await track.effects.load();
+    const rec = await track.insert(PARADISE, 'record_fx_0');
+    expect(rec.id).toBe('record_fx_0');
+    const found = logic.paradiseSlots(track);
+    expect(found.map((s) => s.id)).toEqual(['record_fx_0']);
+    expect(logic.insertLabel(found[0])).toBe('Record FX 1');
+    expect(logic.insertLabel({ id: 'effect_2' })).toBe('insert 3');
+    // An ordinary insert comes first when a track has both.
+    await track.insert(PARADISE, 'effect_1');
+    expect(logic.paradiseSlots(track).map((s) => s.id)).toEqual(['effect_1', 'record_fx_0']);
+  });
+
   it('finds Paradise on the track and its pedal controls', async () => {
     const { track, slot } = await connected();
     expect(logic.paradiseSlots(track)).toEqual([slot]);

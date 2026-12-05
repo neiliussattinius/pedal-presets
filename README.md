@@ -27,7 +27,8 @@ need a relaunch before a newly installed Add On shows in the menu.
 
 ## Using it
 
-Select a track with Paradise Guitar Studio on it. The panel shows that Paradise as it is set up:
+Select a track with Paradise Guitar Studio on it, or open LUNA's standalone Paradise Guitar
+Studio. The panel shows that Paradise as it is set up:
 the five pedal slots before the amp, the amp, and the five slots after it. It follows the track
 you select in LUNA.
 
