@@ -10,6 +10,11 @@ in a Big Fuzz you love, save it, and bring it back on any track, whatever amp an
 around it. It can also save a whole pedalboard, one for the pedals before the amp and one for the
 pedals after it.
 
+![The Pedal Presets panel: a Big Fuzz's saved presets, a Gold Overdrive changed after loading a preset, and the boards after the amp](docs/screenshots.png)
+
+*Left to right: a pedal's saved presets, with the one it's on highlighted; a pedal changed after
+loading a preset, with its three choices; the boards saved for the pedals after the amp.*
+
 Needs LUNA 3.1.2 or newer and Paradise Guitar Studio (version 1 or 2). Tested on macOS; not yet on
 Windows.
 
@@ -87,7 +92,8 @@ Reports and ideas are welcome in Issues.
 
 `npm test` runs the tests against the SDK's mock engine (no LUNA needed). `npm run serve` serves
 the panel to a running LUNA, `npm run release` packs the `.lunaaddon` from the last commit, and
-`npm run icon` redraws the icon. `npm run serve` and `npm run release` need UA's LUNA Builder SDK
+`npm run icon` redraws the icon and `npm run screenshots` the README's screenshot (example
+presets on the SDK's mock engine). `npm run serve` and `npm run release` need UA's LUNA Builder SDK
 (see `tools/ua-builder.mjs` for where it looks).
 
 ## License
