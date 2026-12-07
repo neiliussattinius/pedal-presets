@@ -1,7 +1,8 @@
 // Pedal Presets: the panel. Follows the selected track, finds Paradise Guitar Studio on it,
 // mirrors its rig (pedals before the amp, the amp and cab, pedals after it) and lets each pedal,
 // the amp and the cab save, show, step through and recall their presets, and each side save and
-// recall a whole board, and the amp and cab section save and recall a whole combo.
+// recall a whole board, and the amp and cab section save and recall a whole combo. Everything,
+// at the top, saves and recalls the whole of Paradise at once, on either version of it.
 // The library lives in this page's localStorage, which LUNA keeps across launches for as long
 // as the Add On id stays the same.
 
@@ -45,11 +46,12 @@ function updateCount() {
   if (library.presets.length) parts.push(plural(library.presets.length, 'preset'));
   if (library.boards.length) parts.push(plural(library.boards.length, 'board'));
   if (library.combos.length) parts.push(plural(library.combos.length, 'combo'));
+  if (library.rigs.length) parts.push(plural(library.rigs.length, 'Everything preset'));
   $('count').textContent = parts.length ? `${parts.join(', ')} saved` : '';
 }
 
 // What the panel shows, kept across re-renders. A pedal's id is "prefx:1"; a side's boards are
-// "board:prefx"; the amp and cab are "amp:0" and "cab:0", and their combos "combo".
+// "board:prefx"; the amp and cab are "amp:0" and "cab:0", and their combos "combo"; Everything is "everything".
 let open = null; // the list that is open
 let saving = null; // the save box that is showing
 let details = null; // preset or board id whose details are showing
@@ -58,7 +60,8 @@ let confirmDelete = null; // id asking "delete?"
 let editingNotes = null; // id whose notes are being edited
 let handling = null; // id whose "Handle unsaved changes" choices are showing
 const slotPedals = new Map(); // "<slot path>|prefx:1" -> the pedal last seen in that slot
-// Keyed by keyFor(side, pedal) for a pedal (or the amp, or the cab), boardKey(side) for a side, and comboKey() for the combos:
+// Keyed by keyFor(side, pedal) for a pedal (or the amp, or the cab), boardKey(side) for a side, comboKey() for the combos
+// and rigKey() for Everything:
 const lastLoaded = new Map(); // -> id of the preset or board last loaded or saved there
 const unsaved = new Map(); // -> { data, line }: settings a load replaced that weren't saved anywhere
 const baseline = new Map(); // pedal key -> its settings when the panel first saw it, or last loaded or saved it
@@ -69,9 +72,11 @@ const keyFor = (side, pedal) => `${slot?.path}|${side}|${pedal}`;
 const undoWord = (side) => ({ amp: 'Amp Preset', cab: 'Cab Preset' }[side] ?? 'Pedal Preset');
 const boardKey = (side) => `${slot?.path}|board|${side}`;
 const comboKey = () => `${slot?.path}|combo`;
+const rigKey = () => `${slot?.path}|rig`;
 const sameValues = (a, b) => L.sameValues(a, b) && L.sameValues(b, a);
 const sameBoard = (a, b) => L.sameBoard(a, b) && L.sameBoard(b, a);
 const sameCombo = (a, b) => L.sameCombo(a, b) && L.sameCombo(b, a);
+const sameRig = (a, b) => L.sameRig(a, b) && L.sameRig(b, a);
 
 // "a", "a and b", "a, b and c" (or "a or b" with word 'or')
 function listWords(items, word = 'and') {
@@ -109,6 +114,10 @@ function boardUnsaved(side) {
 function comboUnsaved() {
   const u = unsaved.get(comboKey());
   return u && !L.matchingCombo(library, u.data) ? u : null;
+}
+function rigUnsaved() {
+  const u = unsaved.get(rigKey());
+  return u && !L.matchingRig(library, u.data) ? u : null;
 }
 
 // ---- rendering, never while a field is being typed in or the mouse is down on a button ----
@@ -158,6 +167,7 @@ function render() {
   watchRig();
   const rig = L.rig(slot);
   forgetSwappedPedals(rig);
+  root.append(...rigSection());
   for (const side of L.SIDES) {
     root.append(...sideSection(side, rig));
     for (const s of rig.sides[side]) root.append(slotCard(s, rig));
@@ -516,6 +526,134 @@ function comboSaveBox(match) {
   });
 }
 
+// ---- Everything: the whole of Paradise in one preset ----
+
+// Everything saved or updated: every pedal's, the amp's and the cab's settings count as saved.
+function savedAll() {
+  for (const side of L.SIDES) savedSide(side);
+  savedCombo();
+}
+
+function rigSection() {
+  const id = 'everything';
+  const current = L.captureRig(slot);
+  const rigs = L.rigsFor(library);
+  const match = L.matchingRig(library, current);
+  const loaded = library.rigs.find((r) => r.id === lastLoaded.get(rigKey()));
+  const u = rigUnsaved();
+  const onUnsaved = !match && u && sameRig(current, u.data);
+  const edited = Boolean(loaded && !match && !onUnsaved);
+
+  const head = el('div', 'sidehead');
+  const t = el('div', 'stitle');
+  t.append(el('h3', null, 'Everything'));
+  const st = el('div', 'bstate');
+  if (match) st.append('Preset: ', el('span', 'on', match.name));
+  else if (edited) st.textContent = `Edited from "${loaded.name}"`;
+  else if (onUnsaved) st.textContent = 'Unsaved settings';
+  else if (rigs.length) st.textContent = 'Not on a saved preset';
+  if (st.childNodes.length) t.append(st);
+  if (!edited && handling === id) handling = null;
+  if (edited) t.append(changesButton(id, `"${loaded.name}"`));
+  head.append(t);
+  head.append(button(`Presets${rigs.length ? ` (${rigs.length})` : ''}`, () => toggleList(id), open === id ? 'open' : ''));
+  if (!edited) head.append(saveOpener('Save everything', id));
+  const parts = [head];
+  if ((edited && handling === id) || saving === id || open === id) {
+    const card = el('div', 'slot boardcard');
+    if (edited && handling === id) {
+      card.append(editedBar(loaded.name, {
+        revert: () => loadRig(loaded, `Everything: revert to ${loaded.name}`, loaded.id, loaded.name, `What you had before reverting to "${loaded.name}"`),
+        update: () => {
+          library = L.updateRig(library, loaded.id, L.captureRig(slot));
+          savedAll();
+          saveLibrary();
+          say(`Updated "${loaded.name}" with everything as it is now.`);
+          render();
+        },
+        saveLabel: 'Save as new preset',
+        id,
+      }));
+    }
+    if (saving === id) card.append(rigSaveBox(match));
+    if (open === id) card.append(rigPanel(rigs, match, current, u));
+    parts.push(card);
+  }
+  return parts;
+}
+
+function rigPanel(rigs, match, current, u) {
+  const panel = el('div', 'panel');
+  const ul = el('ul', 'list');
+  if (u) {
+    ul.append(unsavedItem('Reload previous unsaved settings', u, !match && sameRig(current, u.data),
+      () => loadRig(u.data, 'Everything: unsaved settings', null, 'your unsaved settings', 'What you had before switching back'),
+      () => { unsaved.delete(rigKey()); render(); }));
+  }
+  for (const r of rigs) {
+    const li = el('li', match?.id === r.id ? 'current' : '');
+    const item = el('div', 'item');
+    item.title = r.notes ? r.notes : 'Load this preset';
+    const text = el('div', 'itext');
+    text.append(el('div', 'iname', r.name), el('div', 'nline', L.rigSummary(r)));
+    const lacks = L.rigUnavailable(slot, r);
+    if (lacks.length) {
+      text.append(el('div', 'nline lacks', lacks.every((g) => g.v2)
+        ? `Needs Paradise 2 for ${listWords(lacks.map((g) => g.name))}`
+        : `This Paradise has no ${listWords(lacks.map((g) => g.name), 'or')}`));
+    }
+    const line = L.notesLine(r);
+    if (line) text.append(el('div', 'nline', line));
+    item.append(text);
+    item.append(deleteButton(r, 'Everything preset'));
+    item.append(button('i', () => { details = details === r.id ? null : r.id; renaming = null; confirmDelete = null; editingNotes = null; render(); }, 'info'));
+    item.onclick = () => loadRig(r, `Everything: ${r.name}`, r.id, r.name);
+    li.append(item);
+    if (confirmDelete === r.id) li.append(deleteConfirm(r, 'Everything preset'));
+    else if (details === r.id) li.append(rigDetails(r));
+    ul.append(li);
+  }
+  if (ul.childNodes.length) panel.append(ul);
+  if (!rigs.length && !u) {
+    panel.append(el('div', 'empty-list', 'Nothing saved here yet. Save everything keeps the whole of Paradise in one preset: both pedalboards, the amp and cab, the noise gate and the output. It loads on Paradise 1 and Paradise 2.'));
+  } else {
+    const bar = el('div', 'bar');
+    bar.append(el('span', 'hint', 'Click a preset to load it (one undo step). ↑ ↓ step through them.'));
+    panel.append(bar);
+  }
+  return panel;
+}
+
+function rigDetails(r) {
+  const d = el('div', 'details');
+  if (r.notes && editingNotes !== r.id) d.append(el('div', 'notes', r.notes));
+  d.append(el('div', 'knobs', `Before the amp: ${L.boardSummary(r.prefx)}`));
+  const amp = L.summary(r.combo.ampValues);
+  d.append(el('div', 'knobs', `${r.combo.ampName ?? 'Amp'}${amp ? `: ${amp}` : ''}`));
+  const cab = L.cabSummary(r.combo.cabValues);
+  if (cab) d.append(el('div', 'knobs', cab));
+  d.append(el('div', 'knobs', `After the amp: ${L.boardSummary(r.postfx)}`));
+  const extras = L.extrasSummary(r.extras);
+  if (extras) d.append(el('div', 'knobs', extras));
+  d.append(itemControls(r, L.renameRig, () => L.shareText([], [], [], [r])));
+  return d;
+}
+
+function rigSaveBox(match) {
+  return saveForm({
+    hint: match ? `All of this is already saved as "${match.name}".` : null,
+    placeholder: 'Name this whole setup',
+    save: (name, notes) => {
+      let r;
+      [library, r] = L.addRig(library, { name, notes, plugin: slot.pluginId.value, ...L.captureRig(slot) });
+      saveLibrary();
+      savedAll();
+      lastLoaded.set(rigKey(), r.id);
+      say(`Saved "${r.name}".`);
+    },
+  });
+}
+
 // ---- a pedal ----
 
 function slotCard(s, rig) {
@@ -837,6 +975,47 @@ async function loadCombo(combo, label, comboId, name, keptLine = `What you had b
   }
 }
 
+// Load the whole of Paradise (an Everything preset, a revert, or the unsaved settings), as one undo step.
+async function loadRig(rig, label, rigId, name, keptLine = `What you had before loading "${name}"`) {
+  if (busy) return;
+  busy = true;
+  const rk = rigKey();
+  try {
+    const current = L.captureRig(slot);
+    keepIfUnsaved(rk, current, Boolean(L.matchingRig(library, current)), keptLine, sameRig);
+    const r = await L.applyRig(session, slot, rig, label);
+    // Every part of this Paradise was just set by this, not by a pedal's, a board's or a combo's own preset.
+    for (const key of [...lastLoaded.keys()]) if (key.startsWith(`${slot.path}|`)) lastLoaded.delete(key);
+    for (const side of L.SIDES) {
+      const left = new Set(r.unavailable[side].map((u) => u.n));
+      for (const s of rig[side] ?? []) if (s.pedal && !left.has(s.n)) baseline.set(keyFor(side, s.pedal), { ...L.capture(slot, side, s.pedal), ...s.values });
+    }
+    savedCombo();
+    const gone = [r.ampLeft, r.cabLeft].filter(Boolean);
+    const whole = !r.unavailable.prefx.length && !r.unavailable.postfx.length && !gone.length;
+    if (rigId && whole) lastLoaded.set(rk, rigId);
+    const notes = [];
+    for (const side of L.SIDES) {
+      const un = r.unavailable[side];
+      if (!un.length) continue;
+      const where = un.map((u) => u.n);
+      const v2 = un.every((u) => u.v2) ? ' (Paradise 2 pedals)' : '';
+      notes.push(`This Paradise has no ${listWords(un.map((u) => u.name), 'or')}${v2}, so ${where.length > 1 ? `slots ${listWords(where)}` : `slot ${where[0]}`} ${L.SIDE_NAMES[side]} ${where.length > 1 ? 'are' : 'is'} left empty.`);
+    }
+    if (gone.length) {
+      const v2 = gone.every((g) => g.v2) ? ` (${gone.length > 1 ? 'they are' : "it's"} Paradise 2's)` : '';
+      notes.push(`This Paradise has no ${listWords(gone.map((g) => g.name), 'or')}${v2}, so ${gone.length > 1 ? 'those were' : 'that was'} left as ${gone.length > 1 ? 'they are' : 'it is'}.`);
+    }
+    if (r.missing.length) notes.push(`It couldn't set ${shortList(r.missing)}, so ${r.missing.length > 1 ? 'those were' : 'that was'} skipped.`);
+    say(notes.length ? `Loaded "${name}" in part. ${notes.join(' ')}` : '');
+  } catch (e) {
+    say(`Couldn't load "${name}": ${e.message}`);
+  } finally {
+    busy = false;
+    scheduleRender();
+  }
+}
+
 // The pedal, amp or cab a card id ("prefx:3", "amp:0", "cab:0") stands for.
 function itemFor(rig, id) {
   const [side, n] = id.split(':');
@@ -845,7 +1024,7 @@ function itemFor(rig, id) {
 }
 
 function openSlot() {
-  if (!open || open.startsWith('board:') || open === 'combo' || !slot || !L.hasPedalControls(slot)) return null;
+  if (!open || open.startsWith('board:') || open === 'combo' || open === 'everything' || !slot || !L.hasPedalControls(slot)) return null;
   const s = itemFor(L.rig(slot), open);
   return s?.pedal?.key ? s : null;
 }
@@ -853,6 +1032,15 @@ function openSlot() {
 // What the up and down arrows step through in the open list: the unsaved entry (if any), then the saved ones.
 function stepItems() {
   if (!open || !slot || !L.hasPedalControls(slot)) return null;
+  if (open === 'everything') {
+    const current = L.captureRig(slot);
+    const match = L.matchingRig(library, current);
+    const u = rigUnsaved();
+    const items = [];
+    if (u) items.push({ cur: !match && sameRig(current, u.data), last: false, load: () => loadRig(u.data, 'Everything: unsaved settings', null, 'your unsaved settings', 'What you had before switching back') });
+    for (const r of L.rigsFor(library)) items.push({ cur: match?.id === r.id, last: lastLoaded.get(rigKey()) === r.id, load: () => loadRig(r, `Everything: ${r.name}`, r.id, r.name) });
+    return items;
+  }
   if (open === 'combo') {
     const current = L.captureCombo(slot);
     const match = L.matchingCombo(library, current);
@@ -927,14 +1115,16 @@ function copyText(text, what) {
 function addShared(text) {
   const r = L.readShared(text);
   if (r.error) { say(r.error); return; }
-  let addedP; let skippedP; let addedB; let skippedB; let addedC; let skippedC;
+  let addedP; let skippedP; let addedB; let skippedB; let addedC; let skippedC; let addedR; let skippedR;
   [library, addedP, skippedP] = L.importPresets(library, r.presets);
   [library, addedB, skippedB] = L.importBoards(library, r.boards);
   [library, addedC, skippedC] = L.importCombos(library, r.combos);
+  [library, addedR, skippedR] = L.importRigs(library, r.rigs);
   saveLibrary();
-  const added = [addedP && plural(addedP, 'preset'), addedB && plural(addedB, 'board'), addedC && plural(addedC, 'combo')].filter(Boolean);
+  const added = [addedR && plural(addedR, 'Everything preset'), addedP && plural(addedP, 'preset'), addedB && plural(addedB, 'board'), addedC && plural(addedC, 'combo')].filter(Boolean);
   const parts = [added.length ? `Added ${listWords(added)}.` : 'Nothing new to add.'];
-  if (skippedP + skippedB + skippedC) parts.push(`${skippedP + skippedB + skippedC} you already had.`);
+  const skipped = skippedP + skippedB + skippedC + skippedR;
+  if (skipped) parts.push(`${skipped} you already had.`);
   say(parts.join(' '));
   render();
 }
@@ -946,6 +1136,8 @@ const shareSel = new Set(); // ids of the presets and boards ticked for sharing
 function shareGroups() {
   const byName = (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
   const groups = [];
+  const rigs = L.rigsFor(library);
+  if (rigs.length) groups.push({ title: 'Everything', items: rigs });
   for (const side of L.SIDES) {
     const boards = L.boardsFor(library, side);
     if (boards.length) groups.push({ title: `Boards ${L.SIDE_NAMES[side]}`, items: boards });
@@ -975,7 +1167,8 @@ function shareWhat() {
   const p = library.presets.filter((x) => shareSel.has(x.id)).length;
   const b = library.boards.filter((x) => shareSel.has(x.id)).length;
   const c = library.combos.filter((x) => shareSel.has(x.id)).length;
-  return listWords([p && plural(p, 'preset'), b && plural(b, 'board'), c && plural(c, 'combo')].filter(Boolean));
+  const r = library.rigs.filter((x) => shareSel.has(x.id)).length;
+  return listWords([r && plural(r, 'Everything preset'), p && plural(p, 'preset'), b && plural(b, 'board'), c && plural(c, 'combo')].filter(Boolean));
 }
 
 function checkRow(label, checked, onToggle, cls) {
@@ -991,12 +1184,12 @@ function checkRow(label, checked, onToggle, cls) {
 function renderShareList() {
   const root = $('shareChoose');
   const scrolled = root.querySelector('.sharelist')?.scrollTop ?? 0;
-  const ids = new Set([...library.presets, ...library.boards, ...library.combos].map((x) => x.id));
+  const ids = new Set([...library.presets, ...library.boards, ...library.combos, ...library.rigs].map((x) => x.id));
   for (const id of [...shareSel]) if (!ids.has(id)) shareSel.delete(id);
   root.replaceChildren();
   const groups = shareGroups();
   if (!groups.length) {
-    root.append(el('div', 'hint', 'Nothing saved yet. Presets, boards and combos you save can be shared from here.'));
+    root.append(el('div', 'hint', 'Nothing saved yet. Presets, boards, combos and Everything presets you save can be shared from here.'));
     return;
   }
   root.append(el('div', 'hint', 'Tick what to share, then copy it as text to paste into an email or a message.'));
@@ -1026,11 +1219,12 @@ function renderShareList() {
     const presets = library.presets.filter((p) => shareSel.has(p.id));
     const boards = library.boards.filter((b) => shareSel.has(b.id));
     const combos = library.combos.filter((c) => shareSel.has(c.id));
-    if (presets.length || boards.length || combos.length) copyText(L.shareText(presets, boards, combos), shareWhat());
+    const rigs = library.rigs.filter((r) => shareSel.has(r.id));
+    if (presets.length || boards.length || combos.length || rigs.length) copyText(L.shareText(presets, boards, combos, rigs), shareWhat());
   }, 'primary');
   copy.disabled = !count;
   const everything = count === ids.size;
-  const kinds = listWords([library.presets.length && 'presets', library.boards.length && 'boards', library.combos.length && 'combos'].filter(Boolean));
+  const kinds = listWords([library.rigs.length && 'Everything presets', library.presets.length && 'presets', library.boards.length && 'boards', library.combos.length && 'combos'].filter(Boolean));
   bar.append(copy, button(everything ? 'Select none' : `Select all ${kinds}`, () => {
     if (everything) shareSel.clear(); else for (const id of ids) shareSel.add(id);
     renderShareList();
@@ -1050,7 +1244,7 @@ $('which').onchange = () => {
 
 function watchRig() {
   if (!slot || !L.hasPedalControls(slot)) return;
-  const ids = ['amp', 'amp_power'];
+  const ids = ['amp', ...L.EXTRA_IDS];
   const rig = L.rig(slot);
   for (const s of Object.values(rig.items)) if (s.pedal.key) ids.push(...L.knobIds(slot, s.side, s.pedal.key));
   for (const side of L.SIDES) {

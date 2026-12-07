@@ -2,7 +2,8 @@
 // SDK's mock engine, and the panel put in one of three states by the page's `?shot=` parameter:
 // presets (a Big Fuzz list open, on "Woolly Wall"), boards (the after-the-amp boards open, on
 // "Surf"), edited (a Gold Overdrive changed after loading "Lead Push", its choices open), combos
-// (the Combos list open, on "Plexi Wall"), amp (the Lion's amp presets open, on "Plexi Crunch").
+// (the Combos list open, on "Plexi Wall"), amp (the Lion's amp presets open, on "Plexi Crunch"),
+// everything (the Everything presets open, on "Plexi Night").
 // Control names and display strings are Paradise's own; the presets are made up.
 (() => {
   const v = (real, display) => ({ real, display });
@@ -16,6 +17,7 @@
   };
   const LION = { bass: v(6, '6.0'), middle: v(7.5, '7.5'), treble: v(6.5, '6.5'), presence: v(5, '5.0'), volume_1: v(8, '8.0'), volume_2: v(3, '3.0') };
   const CAB = { cab_and_mic: v(20, '4x12 UK V30'), room: v(40, '40 %'), room_type: v(3, 'Large Warm') };
+  const EXTRAS = { prefx_power: v(true, 'On'), prefx_output: v(0, '0.0 dB'), postfx_power: v(true, 'On'), gate_enable: v(true, 'On'), gate_threshold: v(-45, '-45 dB'), gate_position: v(1, 'Post'), output: v(-1.5, '-1.5 dB') };
   const RIG = { prefx: [[14, true], [2, true], [1, true], [0, true], [0, true]], postfx: [[16, true], [10, false], [23, true], [0, true], [0, true]] };
 
   let n = 0;
@@ -56,6 +58,14 @@
     ctl('amp_output', -2, '-2.0 dB');
     for (const [k, x] of Object.entries(LION)) ctl(`lion_${k}`, x.real, x.display);
     for (const [k, x] of Object.entries(CAB)) ctl(k, x.real, x.display);
+    for (const [k, x] of Object.entries(EXTRAS)) ctl(k, x.real, x.display);
+    // The Everything shot is of a Paradise 1, whose pedal selectors stop at 26, to show a preset saved on Paradise 2.
+    if (new URLSearchParams(location.search).get('shot') === 'everything') {
+      for (const side of ['prefx', 'postfx']) for (let i = 1; i <= 5; i++) {
+        engine.setValue(`${slot}/controls/${side}_${i}`, 'discrete', true);
+        engine.setValue(`${slot}/controls/${side}_${i}`, 'real_values', Array.from({ length: 27 }, (_, k) => k));
+      }
+    }
   };
 
   // Once the panel shows the rig, put it in the state the screenshot is of.
@@ -81,7 +91,16 @@
       ampValues: { volume: v(2.5, '2.5'), treble: v(6, '6.0'), bass: v(4, '4.0'), cut: v(5, '5.0'), amp_output: v(0, '0.0 dB') },
       cabValues: { cab_and_mic: v(17, '1x12 Tweed Blu15'), room: v(15, '15 %'), room_type: v(0, 'Small') },
     });
+    const all = L.captureRig(slot);
+    [library] = L.addRig(library, { name: 'Plexi Night', notes: 'The whole set, start to finish', ...all });
+    [library] = L.addRig(library, { name: 'Clean Verses', ...all, combo: L.captureCombo(slot), postfx: all.postfx.map((x) => (x.n === 1 ? { ...x, on: false } : x)), extras: { ...all.extras, gate_enable: v(false, 'Off') } });
+    [library] = L.addRig(library, {
+      name: 'Ruby Shimmer', notes: 'Saved on Paradise 2',
+      ...all, combo: { ...library.combos.find((c) => c.name === 'Ruby Chime') },
+      postfx: all.postfx.map((x) => (x.n === 4 ? { n: 4, sel: 31, pedal: 'shimmer_reverb', name: 'Shimmer Reverb', on: true, values: { mix: v(40, '40 %') } } : x)),
+    });
     saveLibrary();
+    if (shot === 'everything') open = 'everything';
     if (shot === 'presets') open = 'prefx:3';
     if (shot === 'boards') open = 'board:postfx';
     if (shot === 'combos') open = 'combo';

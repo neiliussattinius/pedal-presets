@@ -31,4 +31,11 @@ globalThis.LunaMockSetup = (engine) => {
   ctl('cab_and_mic', 20, '4x12 UK V30');
   ctl('room', 40, '40 %');
   ctl('room_type', 3, 'Large Warm');
+  ctl('prefx_power', true, 'On');
+  ctl('prefx_output', 0, '0.0 dB');
+  ctl('postfx_power', true, 'On');
+  ctl('gate_enable', false, 'Off');
+  ctl('gate_threshold', -40, '-40 dB');
+  ctl('gate_position', 1, 'Post');
+  ctl('output', 0, '0.0 dB');
 };

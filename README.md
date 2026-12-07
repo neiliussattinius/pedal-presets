@@ -9,7 +9,8 @@ Paradise saves presets for the whole plugin. Pedal Presets saves them for one pe
 in a Big Fuzz you love, save it, and bring it back on any track, whatever amp and other pedals are
 around it. The amp and the cab get presets of their own too, and can be saved together as a combo.
 It can also save a whole pedalboard, one for the pedals before the amp and one for the pedals
-after it.
+after it, and the whole of Paradise at once, in a preset that loads on Paradise 1 and Paradise 2
+alike.
 
 ![Pedal Presets in its own window beside Paradise Guitar Studio 2 in LUNA](docs/paradisePedalPresets.png)
 
@@ -31,8 +32,8 @@ LUNA may need a relaunch before a newly installed Add On shows in its Add Ons me
 
 On the Timeline (or the Mixer), choose Pedal Presets from LUNA's Add Ons menu, under Browsers. It
 opens docked in the side panel beside the Timeline. Select a track with Paradise Guitar Studio on
-it: the panel shows that Paradise as it is set up, the five pedal slots before the amp, the amp and
-the cab, and the five slots after it. It follows the track you select in LUNA.
+it: the panel shows that Paradise as it is set up: Everything at the top, then the five pedal slots
+before the amp, the amp and the cab, and the five slots after it. It follows the track you select in LUNA.
 
 That's all you need with Paradise on a track. If you'd rather have Pedal Presets in its own window,
 set **Show as** at the top of the panel to floating; it then floats above LUNA's pages, and you can
@@ -113,27 +114,35 @@ pedal's, and the section has Save combo and Combos, like a side's boards.
 - **Boards** lists that side's saved boards. Click one to load it, as one undo step. Boards have
   the same unsaved-changes choices and safety net as presets.
 
+**Everything**
+
+![The Everything presets in Pedal Presets on Paradise 1, one of them saved on Paradise 2](docs/everything.png)
+
+- **Save everything** at the top of the panel keeps the whole of Paradise in one preset: both
+  pedalboards, the amp and the cab, and what belongs to the rig as a whole (the noise gate, the
+  output, each side's on/off and level, and the amp's on/off).
+- **Presets** beside it lists them. Click one to load all of it as one undo step; ↑ and ↓ step
+  through them. They have the same unsaved-changes choices and safety net as everything else.
+- Paradise's own presets save the whole plugin too, but Paradise 1 and Paradise 2 keep theirs
+  apart. An Everything preset loads on either. To bring a Paradise 2 preset (one of its factory
+  presets, say) over to Paradise 1, load it in Paradise 2, press **Save everything**, then load
+  that on Paradise 1.
+
 **Paradise 1 and 2**
 
-Presets, boards and combos saved on either version load on the other. Paradise 2 adds pedals
+Presets, boards, combos and Everything presets saved on either version load on the other. Paradise 2 adds pedals
 Paradise 1 doesn't have (Fil-Tron, Tone Boost, Gate, Reverse Delay, Shimmer Reverb). A board that
 uses them says "Needs Paradise 2" in the list; loaded on Paradise 1, the rest of the board loads and
 those slots are left empty. Paradise 2 also adds four amps, more cabs, and the room type. A combo
 with one of those amps or cabs says so in the list; loaded on Paradise 1, the rest of it loads and
-that amp or cab is left as it is. A cab preset saved on Paradise 2 loads on Paradise 1 without its
-room type.
-
-**Everything at once**
-
-For the whole of Paradise in one go, use Paradise's own presets: they keep everything, including
-the noise gate and the output, which Pedal Presets leaves alone. Paradise 1 and Paradise 2 keep
-their own presets apart, though. A board before the amp, a combo and a board after it get you all
-the rest, on either version.
+that amp or cab is left as it is. An Everything preset does the same for its pedals, amp and cab.
+A cab preset saved on Paradise 2 loads on Paradise 1 without its room type, and an Everything
+preset without the noise gate's position, which only Paradise 2 has.
 
 **Sharing**
 
-Open **Sharing** at the bottom of the panel, tick the presets, boards and combos you want to
-share, and copy them as text to paste into an email or a message. To add presets someone sent you,
+Open **Sharing** at the bottom of the panel, tick the presets, boards, combos and Everything
+presets you want to share, and copy them as text to paste into an email or a message. To add presets someone sent you,
 paste their text into the box and press **Add what's pasted**.
 
 **Where your presets are kept**

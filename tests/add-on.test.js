@@ -3,7 +3,8 @@
 // The mock engine does not know Paradise, so each test gives the inserted plugin the controls
 // Paradise v1 shows LUNA, by the names its factory presets use: slot selectors, power switches,
 // the amp, and the knobs of a few pedals on both sides, two amps' knobs, the amp output and the
-// cab section (cab and mic, room, and Paradise 2's room type). The values are made up for the tests.
+// cab section (cab and mic, room, and Paradise 2's room type), and the rig-wide controls an
+// Everything preset keeps (side on/off and level, noise gate, output). The values are made up for the tests.
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
@@ -59,6 +60,14 @@ async function connected({ pre = [1, 0, 0, 0, 23], post = [12, 0, 0, 0, 0], amp 
   engine.setValue(`${slot.path}/controls/cab_and_mic`, 'real_values', Array.from({ length: v1 ? 35 : 54 }, (_, i) => i));
   ctl('room', 40, '40 %');
   if (!v1) ctl('room_type', 3, 'Large Warm');
+  // The rig-wide controls: each side's on/off and level, the noise gate (its position on v2 only), the output.
+  ctl('prefx_power', true, 'On');
+  ctl('prefx_output', 0, '0.0 dB');
+  ctl('postfx_power', true, 'On');
+  ctl('gate_enable', false, 'Off');
+  ctl('gate_threshold', -40, '-40 dB');
+  if (!v1) ctl('gate_position', 1, 'Post');
+  ctl('output', 0, '0.0 dB');
   await engine.settled();
   await slot.controls.load();
   await luna.settled();
@@ -311,6 +320,110 @@ describe('combos: the amp and cab together', () => {
     const [lib2, added] = logic.importCombos(logic.emptyLibrary(), combos);
     expect([added, lib2.combos[0].name, lib2.combos[0].notes]).toEqual([1, 'Big Crunch', 'Bridge pickup']);
     expect(logic.deletePreset(lib, c.id).combos).toEqual([]);
+  });
+});
+
+describe('Everything: the whole of Paradise in one preset', () => {
+  const v = (engine, slot) => (id) => engine.value(`${slot.path}/controls/${id}`, 'real_value');
+
+  it('captures both boards, the combo and the rig-wide controls, and recognises them', async () => {
+    const { slot } = await connected();
+    const now = logic.captureRig(slot);
+    expect(now.prefx.map((s) => s.sel)).toEqual([1, 0, 0, 0, 23]);
+    expect(now.postfx.map((s) => s.sel)).toEqual([12, 0, 0, 0, 0]);
+    expect(now.combo.ampKey).toBe('lion');
+    expect(Object.keys(now.extras).sort()).toEqual(['amp_power', 'gate_enable', 'gate_position', 'gate_threshold', 'output', 'postfx_power', 'prefx_output', 'prefx_power']);
+    const [lib, r] = logic.addRig(logic.emptyLibrary(), { name: '', ...now });
+    expect(r.name).toBe('Lion · 4x12 UK V30');
+    expect(logic.rigSummary(r)).toBe('Lion · 4x12 UK V30 · 2 pedals before, 1 after');
+    expect(logic.matchingRig(lib, now)?.id).toBe(r.id);
+    expect(logic.matchingRig(lib, { ...now, extras: { ...now.extras, gate_enable: { real: true } } })).toBeUndefined();
+    expect(logic.matchingRig(lib, { ...now, combo: { ...now.combo, ampSel: 3 } })).toBeUndefined();
+    const moved = now.postfx.map((s) => ({ ...s }));
+    moved[0] = { ...moved[0], on: false };
+    expect(logic.matchingRig(lib, { ...now, postfx: moved })).toBeUndefined();
+  });
+
+  it('loads pedals on both sides, the amp and cab, the gate and the output, as one undo step', async () => {
+    const { engine, session, slot } = await connected();
+    const saved = logic.captureRig(slot);
+    const rig = {
+      ...saved,
+      prefx: saved.prefx.map((s) => (s.n === 1 ? { ...s, on: false, values: { ...s.values, sustain: { real: 9, display: '9' } } } : s)),
+      postfx: saved.postfx.map((s) => (s.n === 2 ? { n: 2, sel: 1, pedal: 'big_fuzz', name: 'Big Fuzz', on: true, values: { tone: { real: 2, display: '2' } } } : s)),
+      combo: { ...saved.combo, ampSel: 3, ampKey: 'ruby', ampName: 'Ruby', ampValues: { bass: { real: 8, display: '8' } }, cabValues: { ...saved.combo.cabValues, room: { real: 70, display: '70 %' } } },
+      extras: { ...saved.extras, gate_enable: { real: true, display: 'On' }, output: { real: -3, display: '-3.0 dB' } },
+    };
+    const r = await logic.applyRig(session, slot, rig, 'Everything: Night');
+    await engine.settled();
+    const at = v(engine, slot);
+    expect([at('prefx_1_power'), at('prefx_big_fuzz_sustain')]).toEqual([false, 9]);
+    expect([at('postfx_2'), at('postfx_big_fuzz_tone')]).toEqual([1, 2]);
+    expect([at('amp'), at('ruby_bass'), at('room')]).toEqual([3, 8, 70]);
+    expect([at('gate_enable'), at('output')]).toEqual([true, -3]);
+    expect(r).toMatchObject({ missing: [], unavailable: { prefx: [], postfx: [] }, ampLeft: null, cabLeft: null });
+    expect(engine.transactions).toEqual(['begin', 'commit']);
+  });
+
+  it('loads a Paradise 2 Everything preset on Paradise 1: what v1 has, and says what it left', async () => {
+    const { engine, session, slot } = await connected({ v1: true });
+    const step = (id, n) => {
+      engine.setValue(`${slot.path}/controls/${id}`, 'discrete', true);
+      engine.setValue(`${slot.path}/controls/${id}`, 'real_values', Array.from({ length: n }, (_, i) => i));
+    };
+    for (let n = 1; n <= 5; n++) { step(`prefx_${n}`, 27); step(`postfx_${n}`, 27); }
+    step('amp', 6);
+    await engine.settled();
+    await luna_settle(slot);
+    const empty = (n) => ({ n, sel: 0, pedal: null, on: true, values: {} });
+    const rig = {
+      name: 'Shimmer Beast',
+      prefx: [{ n: 1, sel: 1, pedal: 'big_fuzz', name: 'Big Fuzz', on: true, values: { sustain: { real: 3, display: '3' } } }, empty(2), empty(3), empty(4), empty(5)],
+      postfx: [{ n: 1, sel: 31, pedal: 'shimmer_reverb', name: 'Shimmer Reverb', on: true, values: { mix: { real: 51, display: '51' } } }, empty(2), empty(3), empty(4), empty(5)],
+      combo: { ampSel: 9, ampKey: 'beast', ampName: "Beast '83", ampValues: { presence: { real: 3.2, display: '3.2' } }, cabValues: { cab_and_mic: { real: 17, display: '1x12 Tweed Blu15' }, room: { real: 80, display: '80 %' }, room_type: { real: 2, display: 'Medium' } } },
+      extras: { gate_enable: { real: true, display: 'On' }, gate_position: { real: 0, display: 'Pre' }, output: { real: 2, display: '2.0 dB' } },
+    };
+    expect(logic.isRig(rig)).toBe(true);
+    expect(logic.rigUnavailable(slot, rig)).toEqual([{ n: 1, name: 'Shimmer Reverb', v2: true }, { name: "Beast '83", v2: true }]);
+    const r = await logic.applyRig(session, slot, rig, 'Everything: Shimmer Beast');
+    await engine.settled();
+    await luna_settle(slot);
+    const at = v(engine, slot);
+    expect([at('prefx_1'), at('prefx_big_fuzz_sustain'), at('prefx_5')]).toEqual([1, 3, 0]);
+    expect(at('postfx_1')).toBe(0);                      // the Shimmer Reverb's slot left empty
+    expect([at('amp'), at('cab_and_mic'), at('room')]).toEqual([2, 17, 80]);   // the Beast left out, the cab ported
+    expect([at('gate_enable'), at('output')]).toEqual([true, 2]);
+    expect(r.missing).toEqual([]);                       // no gate position and no room type on v1: skipped quietly
+    expect([r.unavailable.postfx.map((u) => u.name), r.ampLeft?.name, r.cabLeft]).toEqual([['Shimmer Reverb'], "Beast '83", null]);
+    expect(engine.transactions).toEqual(['begin', 'commit']);
+  });
+
+  it('keeps Everything presets through storage, notes, renames, updates, shares and imports them', async () => {
+    const { slot } = await connected();
+    let [lib, r] = logic.addRig(logic.emptyLibrary(), { name: 'Night', notes: 'Neck pickup', ...logic.captureRig(slot) });
+    expect(logic.parseLibrary(JSON.stringify(lib))).toEqual(lib);
+    lib = logic.renameRig(lib, r.id, 'Late Night');
+    lib = logic.setNotes(lib, r.id, 'Bridge pickup');
+    const changed = logic.captureRig(slot);
+    changed.extras = { ...changed.extras, output: { real: -6, display: '-6.0 dB' } };
+    lib = logic.updateRig(lib, r.id, changed);
+    expect(lib.rigs[0]).toMatchObject({ name: 'Late Night', notes: 'Bridge pickup' });
+    expect(lib.rigs[0].extras.output.real).toBe(-6);
+    const text = logic.shareText([], [], [], lib.rigs);
+    expect(text.split('\n')[0]).toContain('1 Everything preset');
+    const { rigs } = logic.readShared(text);
+    expect(logic.importRigs(lib, rigs).slice(1)).toEqual([0, 1]);
+    const [lib2, added] = logic.importRigs(logic.emptyLibrary(), rigs);
+    expect([added, lib2.rigs[0].name, lib2.rigs[0].notes]).toEqual([1, 'Late Night', 'Bridge pickup']);
+    expect(logic.deletePreset(lib, r.id).rigs).toEqual([]);
+  });
+
+  it('recognises on Paradise 1 an Everything preset saved there by Paradise 2 (room type and gate position aside)', async () => {
+    const { slot } = await connected({ v1: true });
+    const now = logic.captureRig(slot);
+    const fromV2 = { ...now, combo: { ...now.combo, cabValues: { ...now.combo.cabValues, room_type: { real: 3, display: 'Large Warm' } } }, extras: { ...now.extras, gate_position: { real: 1, display: 'Post' } } };
+    const [lib, r] = logic.addRig(logic.emptyLibrary(), { name: 'From v2', ...fromV2 });
+    expect(logic.matchingRig(lib, now)?.id).toBe(r.id);
   });
 });
 

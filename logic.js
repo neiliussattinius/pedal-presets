@@ -20,6 +20,14 @@
 // 'cab' (with `pedal` the cab, `cab_20` for choice 20). A combo (12/6, his name for it) is the
 // amp and cab section as a whole, as a board is one side: amp model, its knobs, the amp output,
 // cab and mic, room and room type.
+//
+// Everything (12/7, his name for it) is the whole of Paradise in one preset: both boards, the combo,
+// and the controls that belong to the rig as a whole (EXTRA_IDS: each side's on/off and level, the
+// amp's on/off, the noise gate, the output). Paradise's own presets do this too, but Paradise 1 and
+// Paradise 2 are two plugins (uaudio_paradise_guitar_studio, _v2) and keep their presets apart; an
+// Everything preset loads on either. Checked 12/7 in their manifests: v2's cab and mic list starts
+// with v1's 35 in the same order, and both have all of EXTRA_IDS except gate_position (v2 only).
+// In the library they are `rigs`.
 
 const PEDALS_V1 = [
   null, // 0: empty slot
@@ -53,6 +61,13 @@ const AMP_SHARED = ['amp_output']; // the amp section's level, kept with every a
 const CAB_IDS = ['cab_and_mic', 'room', 'room_type']; // room_type is Paradise 2 only
 const CABS_V1 = 35; // v1's cab_and_mic steps 0-34; v2 keeps those and adds 35-53
 const KNOB_NAMES = { cab_and_mic: 'Cab', amp_output: 'Amp Output' };
+// The rig-wide controls an Everything preset keeps besides the boards and the combo.
+const EXTRA_IDS = ['prefx_power', 'prefx_output', 'postfx_power', 'amp_power', 'gate_enable', 'gate_threshold', 'gate_attack',
+  'gate_release', 'gate_attenuation', 'gate_hold', 'gate_position', 'output'];
+const EXTRA_NAMES = {
+  prefx_power: 'Before the amp on/off', prefx_output: 'Before the amp level', postfx_power: 'After the amp on/off',
+  amp_power: 'Amp on/off', gate_enable: 'Noise gate on/off', output: 'Output',
+};
 const SIDE_NAMES = { prefx: 'before the amp', postfx: 'after the amp' };
 const SLOTS_PER_SIDE = 5;
 const PARADISE = /paradise_guitar_studio/i;
@@ -62,9 +77,11 @@ const SHARE_TAG = 'pedalPresets';
 const titleCase = (s) => s.split('_').map((w) => (/^\d/.test(w) ? w : w.charAt(0).toUpperCase() + w.slice(1))).join(' ');
 const isNumberText = (s) => typeof s === 'string' && /^\s*-?\d+(\.\d+)?\s*$/.test(s);
 const close = (a, b) => (typeof a === 'number' && typeof b === 'number' ? Math.abs(a - b) < 1e-4 : a === b);
+// A switch may read true/false or 1/0.
+const same = (a, b) => (typeof a === 'boolean' || typeof b === 'boolean' ? Boolean(a) === Boolean(b) : close(a, b));
 
 const AddOnLogic = {
-  PEDALS_V1, PEDALS, AMPS_V1, AMPS, SIDES, SECTIONS, SIDE_NAMES, SLOTS_PER_SIDE, STORAGE_KEY,
+  PEDALS_V1, PEDALS, AMPS_V1, AMPS, SIDES, SECTIONS, SIDE_NAMES, SLOTS_PER_SIDE, STORAGE_KEY, EXTRA_IDS,
 
   /** Is this insert slot a Paradise Guitar Studio (v1 or, by name, v2)? */
   isParadise(slot) {
@@ -118,6 +135,14 @@ const AddOnLogic = {
     } catch (e) {
       throw new Error(`Paradise refused ${what} = ${v} (${e.code ?? e.message})`);
     }
+  },
+
+  /** Planned writes (`[control, value, what]`), made as one undo step. */
+  async runWrites(session, label, writes) {
+    if (!writes.length) return;
+    await session.transaction(label, async () => {
+      for (const [c, v, what] of writes) await AddOnLogic.write(c, v, what);
+    });
   },
 
   /** The pedals of a saved board this Paradise has no place for: `[{ n, name, v2 }]`. */
@@ -362,6 +387,13 @@ const AddOnLogic = {
    * skipped quietly; a value it refuses is listed in `missing`.
    */
   async applyCombo(session, slot, combo, label = 'Combo') {
+    const { writes, missing, ampLeft, cabLeft } = AddOnLogic.planCombo(slot, combo);
+    await AddOnLogic.runWrites(session, label, writes);
+    return { written: writes.length, missing, ampLeft, cabLeft };
+  },
+
+  /** What `applyCombo` writes: `{ writes, missing, ampLeft, cabLeft }`. */
+  planCombo(slot, combo) {
     const writes = [];
     const missing = [];
     const lacks = AddOnLogic.comboUnavailable(slot, combo);
@@ -386,12 +418,7 @@ const AddOnLogic = {
       if (!AddOnLogic.accepts(c, v.real)) { missing.push(AddOnLogic.knobName(knob)); continue; }
       if (!close(c.real.value, v.real)) writes.push([c, v.real, AddOnLogic.knobName(knob)]);
     }
-    if (writes.length) {
-      await session.transaction(label, async () => {
-        for (const [c, v, what] of writes) await AddOnLogic.write(c, v, what);
-      });
-    }
-    return { written: writes.length, missing, ampLeft: lacks.amp, cabLeft: lacks.cab };
+    return { writes, missing, ampLeft: lacks.amp, cabLeft: lacks.cab };
   },
 
   /** "Lion · 4x12 UK V30" */
@@ -504,6 +531,13 @@ const AddOnLogic = {
    * listed in `missing`. Returns `{ written, missing, unavailable }`.
    */
   async applyBoard(session, slot, side, slots, label = 'Pedal Board') {
+    const { writes, missing, unavailable } = AddOnLogic.planBoard(slot, side, slots);
+    await AddOnLogic.runWrites(session, label, writes);
+    return { written: writes.length, missing, unavailable };
+  },
+
+  /** What `applyBoard` writes: `{ writes, missing, unavailable }`. */
+  planBoard(slot, side, slots) {
     const writes = [];
     const missing = [];
     const moved = new Set();
@@ -529,12 +563,7 @@ const AddOnLogic = {
         if (moved.has(s.pedal) || !close(c.real.value, v.real)) writes.push([c, v.real, what]);
       }
     }
-    if (writes.length) {
-      await session.transaction(label, async () => {
-        for (const [c, v, what] of writes) await AddOnLogic.write(c, v, what);
-      });
-    }
-    return { written: writes.length, missing, unavailable };
+    return { writes, missing, unavailable };
   },
 
   /** "Big Fuzz · Drip Spring '65 (off)" */
@@ -590,10 +619,151 @@ const AddOnLogic = {
     return { ...library, boards: library.boards.map((x) => (x.id === id ? { ...x, name: unique } : x)) };
   },
 
+  // ---- Everything: the whole of Paradise in one preset ----
+
+  extraName(id) {
+    return EXTRA_NAMES[id] ?? titleCase(id);
+  },
+
+  /** The rig-wide controls this Paradise has: `{ id: { real, display } }`. */
+  captureExtras(slot) {
+    const out = {};
+    for (const id of EXTRA_IDS) {
+      const c = AddOnLogic.control(slot, id);
+      if (c) out[id] = { real: c.real.value, display: c.display.value ?? String(c.real.value) };
+    }
+    return out;
+  },
+
+  /** The whole of Paradise now: `{ prefx, postfx, combo, extras }`. */
+  captureRig(slot) {
+    return {
+      prefx: AddOnLogic.captureBoard(slot, 'prefx'),
+      postfx: AddOnLogic.captureBoard(slot, 'postfx'),
+      combo: AddOnLogic.captureCombo(slot),
+      extras: AddOnLogic.captureExtras(slot),
+    };
+  },
+
+  /** True when Paradise matches a saved Everything preset: both boards, the combo, and every rig-wide setting this Paradise has. */
+  sameRig(current, saved) {
+    if (!current || !saved) return false;
+    return AddOnLogic.sameBoard(current.prefx, saved.prefx) && AddOnLogic.sameBoard(current.postfx, saved.postfx)
+      && AddOnLogic.sameCombo(current.combo, saved.combo)
+      && Object.keys(saved.extras ?? {}).filter((k) => current.extras?.[k] !== undefined).every((k) => same(current.extras[k].real, saved.extras[k].real));
+  },
+
+  /** What of a saved Everything preset this Paradise can't load: `[{ name, v2 }]`, pedals then amp then cab. */
+  rigUnavailable(slot, rig) {
+    const lacks = AddOnLogic.comboUnavailable(slot, rig?.combo);
+    return [...AddOnLogic.unavailablePedals(slot, 'prefx', rig?.prefx), ...AddOnLogic.unavailablePedals(slot, 'postfx', rig?.postfx), lacks.amp, lacks.cab].filter(Boolean);
+  },
+
+  /**
+   * Put a saved Everything preset on Paradise, as one undo step: the pedals before the amp, the amp
+   * and cab, the pedals after it, then the rig-wide controls, each as `applyBoard`, `applyCombo`
+   * would. What this Paradise lacks is left as it is and reported, as they do; a rig-wide control it
+   * doesn't have at all (the gate's position, on v1) is skipped quietly. Returns
+   * `{ written, missing, unavailable: { prefx, postfx }, ampLeft, cabLeft }`.
+   */
+  async applyRig(session, slot, rig, label = 'Everything') {
+    const pre = AddOnLogic.planBoard(slot, 'prefx', rig.prefx ?? []);
+    const combo = AddOnLogic.planCombo(slot, rig.combo ?? {});
+    const post = AddOnLogic.planBoard(slot, 'postfx', rig.postfx ?? []);
+    const writes = [...pre.writes, ...combo.writes, ...post.writes];
+    const missing = [...pre.missing, ...combo.missing, ...post.missing];
+    for (const [id, v] of Object.entries(rig.extras ?? {})) {
+      const c = AddOnLogic.control(slot, id);
+      if (!c) continue;
+      const want = typeof c.real.value === 'boolean' ? Boolean(v.real) : typeof v.real === 'boolean' ? Number(v.real) : v.real;
+      if (!AddOnLogic.accepts(c, want)) { missing.push(AddOnLogic.extraName(id)); continue; }
+      if (!same(c.real.value, want)) writes.push([c, want, AddOnLogic.extraName(id)]);
+    }
+    await AddOnLogic.runWrites(session, label, writes);
+    return { written: writes.length, missing, unavailable: { prefx: pre.unavailable, postfx: post.unavailable }, ampLeft: combo.ampLeft, cabLeft: combo.cabLeft };
+  },
+
+  /** "Lion · 4x12 UK V30 · 3 pedals before, 1 after" */
+  rigSummary(rig) {
+    const n = (slots) => (slots ?? []).filter((s) => s.sel !== 0).length;
+    const a = n(rig?.prefx);
+    const b = n(rig?.postfx);
+    return [AddOnLogic.comboSummary(rig?.combo), a + b ? `${a} pedal${a === 1 ? '' : 's'} before, ${b} after` : 'no pedals'].filter(Boolean).join(' · ');
+  },
+
+  /** "Noise gate on, threshold -40 dB · Output 0.0 dB" */
+  extrasSummary(extras) {
+    const d = (k) => (extras?.[k] ? (extras[k].display ?? String(extras[k].real)) : null);
+    const parts = [];
+    if (extras?.gate_enable) parts.push(`Noise gate ${extras.gate_enable.real ? `on${d('gate_threshold') ? `, threshold ${d('gate_threshold')}` : ''}` : 'off'}`);
+    if (extras?.output) parts.push(`Output ${d('output')}`);
+    return parts.join(' · ');
+  },
+
+  isRig(r) {
+    const slots = (x) => Array.isArray(x) && x.every((s) => s && typeof s.n === 'number' && typeof s.sel === 'number' && (!s.values || typeof s.values === 'object'));
+    return Boolean(r && typeof r.name === 'string' && slots(r.prefx) && slots(r.postfx)
+      && r.combo && typeof r.combo === 'object' && r.combo.ampValues && typeof r.combo.ampValues === 'object' && r.combo.cabValues && typeof r.combo.cabValues === 'object'
+      && (!r.extras || typeof r.extras === 'object')
+      && (r.notes === undefined || r.notes === null || typeof r.notes === 'string'));
+  },
+
+  rigsFor(library) {
+    return [...(library.rigs ?? [])].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
+  },
+
+  /** The saved Everything preset Paradise is on right now, if it matches one exactly. */
+  matchingRig(library, current) {
+    return AddOnLogic.rigsFor(library).find((r) => AddOnLogic.sameRig(current, r) && AddOnLogic.sameRig(r, current));
+  },
+
+  uniqueRigName(library, name, exceptId) {
+    const taken = new Set((library.rigs ?? []).filter((r) => r.id !== exceptId).map((r) => r.name.toLowerCase()));
+    if (!taken.has(name.toLowerCase())) return name;
+    for (let i = 2; ; i++) if (!taken.has(`${name} ${i}`.toLowerCase())) return `${name} ${i}`;
+  },
+
+  /** Save a new Everything preset from `captureRig`'s data; returns `[library, rig]`. */
+  addRig(library, { name, notes, plugin, prefx, postfx, combo, extras }) {
+    const now = new Date().toISOString();
+    const rig = {
+      id: `e_${AddOnLogic.newId().slice(2)}`,
+      name: AddOnLogic.uniqueRigName(library, (name ?? '').trim() || AddOnLogic.comboSummary(combo) || 'Everything'),
+      prefx, postfx, combo, extras: extras ?? {}, notes: (notes ?? '').trim(), plugin: plugin ?? null, created: now, updated: now,
+    };
+    return [{ ...library, rigs: [...(library.rigs ?? []), rig] }, rig];
+  },
+
+  /** Replace an Everything preset's settings with `captureRig`'s data. Name and notes are kept. */
+  updateRig(library, id, { prefx, postfx, combo, extras }) {
+    const now = new Date().toISOString();
+    return { ...library, rigs: (library.rigs ?? []).map((r) => (r.id === id ? { ...r, prefx, postfx, combo, extras: extras ?? {}, updated: now } : r)) };
+  },
+
+  renameRig(library, id, name) {
+    const r = (library.rigs ?? []).find((x) => x.id === id);
+    if (!r || !name.trim()) return library;
+    const unique = AddOnLogic.uniqueRigName(library, name.trim(), id);
+    return { ...library, rigs: library.rigs.map((x) => (x.id === id ? { ...x, name: unique } : x)) };
+  },
+
+  /** Add shared Everything presets; one already there (the same settings) is skipped. Returns `[library, added, skipped]`. */
+  importRigs(library, rigs) {
+    let lib = library;
+    let added = 0;
+    let skipped = 0;
+    for (const r of rigs ?? []) {
+      if ((lib.rigs ?? []).some((x) => AddOnLogic.sameRig(r, x) && AddOnLogic.sameRig(x, r))) { skipped++; continue; }
+      [lib] = AddOnLogic.addRig(lib, r);
+      added++;
+    }
+    return [lib, added, skipped];
+  },
+
   // ---- the library (plain data; main.js keeps it in localStorage) ----
 
   emptyLibrary() {
-    return { version: 1, presets: [], boards: [], combos: [] };
+    return { version: 1, presets: [], boards: [], combos: [], rigs: [] };
   },
 
   parseLibrary(text) {
@@ -605,6 +775,7 @@ const AddOnLogic = {
           presets: lib.presets.filter(AddOnLogic.isPreset).map(AddOnLogic.upgradePreset),
           boards: (Array.isArray(lib.boards) ? lib.boards : []).filter(AddOnLogic.isBoard),
           combos: (Array.isArray(lib.combos) ? lib.combos : []).filter(AddOnLogic.isCombo),
+          rigs: (Array.isArray(lib.rigs) ? lib.rigs : []).filter(AddOnLogic.isRig),
         };
       }
     } catch { /* fall through */ }
@@ -676,10 +847,10 @@ const AddOnLogic = {
       ? { ...p, values, amp: amp ?? p.amp, side: side ?? p.side, notes: newNotes || (p.notes ?? ''), updated: now } : p)) };
   },
 
-  /** Set (or clear) a preset's, a board's or a combo's notes. */
+  /** Set (or clear) a preset's, a board's, a combo's or an Everything preset's notes. */
   setNotes(library, id, notes) {
     const set = (p) => (p.id === id ? { ...p, notes: (notes ?? '').trim() } : p);
-    return { ...library, presets: library.presets.map(set), boards: (library.boards ?? []).map(set), combos: (library.combos ?? []).map(set) };
+    return { ...library, presets: library.presets.map(set), boards: (library.boards ?? []).map(set), combos: (library.combos ?? []).map(set), rigs: (library.rigs ?? []).map(set) };
   },
 
   /** The first line of a preset's notes, for the list. */
@@ -694,26 +865,28 @@ const AddOnLogic = {
     return { ...library, presets: library.presets.map((x) => (x.id === id ? { ...x, name: unique } : x)) };
   },
 
-  /** Delete a preset, a board or a combo. */
+  /** Delete a preset, a board, a combo or an Everything preset. */
   deletePreset(library, id) {
-    return { ...library, presets: library.presets.filter((p) => p.id !== id), boards: (library.boards ?? []).filter((b) => b.id !== id), combos: (library.combos ?? []).filter((c) => c.id !== id) };
+    const keep = (x) => x.id !== id;
+    return { ...library, presets: library.presets.filter(keep), boards: (library.boards ?? []).filter(keep), combos: (library.combos ?? []).filter(keep), rigs: (library.rigs ?? []).filter(keep) };
   },
 
   // ---- sharing: presets and boards as text, to paste into a message and back ----
 
-  shareText(presets, boards = [], combos = []) {
+  shareText(presets, boards = [], combos = [], rigs = []) {
     const clean = presets.map(({ pedal, side, name, values, notes, amp, plugin }) => ({ pedal, side, name, values, notes: notes ?? '', amp, plugin }));
     const out = { [SHARE_TAG]: 1, presets: clean };
     if (boards.length) out.boards = boards.map(({ side, name, slots, notes, amp, plugin }) => ({ side, name, slots, notes: notes ?? '', amp, plugin }));
     if (combos.length) out.combos = combos.map(({ name, notes, plugin, ampSel, ampKey, ampName, ampValues, cabValues }) => ({ name, notes: notes ?? '', plugin, ampSel, ampKey, ampName, ampValues, cabValues }));
+    if (rigs.length) out.rigs = rigs.map(({ name, notes, plugin, prefx, postfx, combo, extras }) => ({ name, notes: notes ?? '', plugin, prefx, postfx, combo, extras }));
     // A plain first line, so whoever receives it knows what it is. readShared reads from the
     // first "{", so the line (which never holds one) is skipped on the way back in.
     const n = (k, word) => `${k} ${word}${k === 1 ? '' : 's'}`;
-    const what = [presets.length && n(presets.length, 'preset'), boards.length && n(boards.length, 'board'), combos.length && n(combos.length, 'combo')].filter(Boolean).join(', ');
+    const what = [rigs.length && n(rigs.length, 'Everything preset'), presets.length && n(presets.length, 'preset'), boards.length && n(boards.length, 'board'), combos.length && n(combos.length, 'combo')].filter(Boolean).join(', ');
     return `Pedal Presets for Paradise Guitar Studio: ${what}. Paste all of this into the Sharing box in Pedal Presets and press Add.\n${JSON.stringify(out)}`;
   },
 
-  /** Read shared text. Returns `{ presets, boards, combos }` or `{ error }`. */
+  /** Read shared text. Returns `{ presets, boards, combos, rigs }` or `{ error }`. */
   readShared(text) {
     let data;
     try {
@@ -725,12 +898,14 @@ const AddOnLogic = {
     const list = Array.isArray(data?.presets) ? data.presets : AddOnLogic.isPreset(data) ? [data] : null;
     const boardList = Array.isArray(data?.boards) ? data.boards : [];
     const comboList = Array.isArray(data?.combos) ? data.combos : [];
-    if (!list && !boardList.length && !comboList.length) return { error: "That isn't shared Pedal Presets text." };
+    const rigList = Array.isArray(data?.rigs) ? data.rigs : [];
+    if (!list && !boardList.length && !comboList.length && !rigList.length) return { error: "That isn't shared Pedal Presets text." };
     const presets = (list ?? []).filter(AddOnLogic.isPreset).map(AddOnLogic.upgradePreset);
     const boards = boardList.filter(AddOnLogic.isBoard);
     const combos = comboList.filter(AddOnLogic.isCombo);
-    if (!presets.length && !boards.length && !combos.length) return { error: 'No presets found in that text.' };
-    return { presets, boards, combos };
+    const rigs = rigList.filter(AddOnLogic.isRig);
+    if (!presets.length && !boards.length && !combos.length && !rigs.length) return { error: 'No presets found in that text.' };
+    return { presets, boards, combos, rigs };
   },
 
   /** Add shared boards; one already there (same side and same board) is skipped. Returns `[library, added, skipped]`. */
