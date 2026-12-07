@@ -13,6 +13,8 @@
     multi_chorus: { mix: v(35, '35 %'), depth: v(40, '40 %'), rate: v(0.8, '0.80 Hz'), level: v(0, '0.0 dB') },
     drip_spring_65_reverb: { mix: v(45, '45 %'), bass: v(-2, '-2.0 dB'), treble: v(1.5, '1.5 dB'), tank: v(2, 'C') },
   };
+  const LION = { bass: v(6, '6.0'), middle: v(7.5, '7.5'), treble: v(6.5, '6.5'), presence: v(5, '5.0'), volume_1: v(8, '8.0'), volume_2: v(3, '3.0') };
+  const CAB = { cab_and_mic: v(20, '4x12 UK V30'), room: v(40, '40 %'), room_type: v(3, 'Large Warm') };
   const RIG = { prefx: [[14, true], [2, true], [1, true], [0, true], [0, true]], postfx: [[16, true], [10, false], [23, true], [0, true], [0, true]] };
 
   let n = 0;
@@ -28,6 +30,10 @@
     preset('1176_compressor', 'prefx', 'Country Snap', KNOBS['1176_compressor']),
     preset('memory_delay', 'postfx', 'Slapback', KNOBS.memory_delay),
     preset('drip_spring_65_reverb', 'postfx', 'Surf Drip', KNOBS.drip_spring_65_reverb),
+    preset('lion', 'amp', 'Plexi Crunch', { ...LION, amp_output: v(-2, '-2.0 dB') }, 'Volume 1 up, bridge pickup'),
+    preset('lion', 'amp', 'Edge Clean', { ...LION, volume_1: v(3.5, '3.5'), amp_output: v(0, '0.0 dB') }),
+    preset('cab', 'cab', 'Big Room V30', CAB),
+    preset('cab', 'cab', 'Tight Split', { cab_and_mic: v(39, '4x12 UK JB Split'), room: v(10, '10 %'), room_type: v(0, 'Small') }),
   ];
   localStorage.setItem('com.neilsattin.pedal_presets:library', JSON.stringify({ version: 1, presets, boards: [] }));
 
@@ -45,6 +51,10 @@
       for (const [p, ks] of Object.entries(KNOBS)) for (const [k, x] of Object.entries(ks)) ctl(`${side}_${p}_${k}`, x.real, x.display);
     }
     ctl('amp', 2, 'Lion');
+    ctl('amp_power', true, 'On');
+    ctl('amp_output', -2, '-2.0 dB');
+    for (const [k, x] of Object.entries(LION)) ctl(`lion_${k}`, x.real, x.display);
+    for (const [k, x] of Object.entries(CAB)) ctl(k, x.real, x.display);
   };
 
   // Once the panel shows the rig, put it in the state the screenshot is of.

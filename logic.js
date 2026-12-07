@@ -8,6 +8,14 @@
 // The numbers below were read from Paradise v1 (1.0.4)'s 333 factory presets on 12/4/26.
 // Paradise v2 (uaudio_paradise_guitar_studio_v2) keeps 1-26 and adds 27-31, read from the pedal
 // list v2 gives LUNA and the knob names in its 528 factory presets (12/4/26); same knob names.
+//
+// The amp and the cab (12/6/26): each amp model has its own knobs, named by the model (`lion_bass`,
+// `beast_presence`), so like a pedal's they stay with the model; `amp_output` is the amp section's
+// level, one for all models. The cab is one choice, `cab_and_mic` (35 cab and mic pairs on v1, the
+// same 35 then 19 more on v2), with `room` and, on v2 only, `room_type`. Paradise's own control
+// groups put these under "Amp & Cab". An amp preset keeps a model's knobs and the amp output; a
+// cab preset keeps the cab and mic, the room and the room type. In the library they are presets
+// whose `side` is 'amp' (with `pedal` the amp model) or 'cab' (with `pedal` 'cab').
 
 const PEDALS_V1 = [
   null, // 0: empty slot
@@ -36,6 +44,11 @@ const PEDAL_NAMES = {
 };
 
 const SIDES = ['prefx', 'postfx'];
+const SECTIONS = [...SIDES, 'amp', 'cab']; // where a preset belongs
+const AMP_SHARED = ['amp_output']; // the amp section's level, kept with every amp preset
+const CAB_IDS = ['cab_and_mic', 'room', 'room_type']; // room_type is Paradise 2 only
+const CABS_V1 = 35; // v1's cab_and_mic steps 0-34; v2 keeps those and adds 35-53
+const KNOB_NAMES = { cab_and_mic: 'Cab', amp_output: 'Amp Output' };
 const SIDE_NAMES = { prefx: 'before the amp', postfx: 'after the amp' };
 const SLOTS_PER_SIDE = 5;
 const PARADISE = /paradise_guitar_studio/i;
@@ -47,7 +60,7 @@ const isNumberText = (s) => typeof s === 'string' && /^\s*-?\d+(\.\d+)?\s*$/.tes
 const close = (a, b) => (typeof a === 'number' && typeof b === 'number' ? Math.abs(a - b) < 1e-4 : a === b);
 
 const AddOnLogic = {
-  PEDALS_V1, PEDALS, AMPS_V1, AMPS, SIDES, SIDE_NAMES, SLOTS_PER_SIDE, STORAGE_KEY,
+  PEDALS_V1, PEDALS, AMPS_V1, AMPS, SIDES, SECTIONS, SIDE_NAMES, SLOTS_PER_SIDE, STORAGE_KEY,
 
   /** Is this insert slot a Paradise Guitar Studio (v1 or, by name, v2)? */
   isParadise(slot) {
@@ -125,7 +138,15 @@ const AddOnLogic = {
     return PEDAL_NAMES[key] ?? titleCase(key);
   },
 
+  /** What a preset is for, in words: "Big Fuzz", "Lion amp", "cab". */
+  thingName(side, key, ampName) {
+    if (side === 'cab') return 'cab';
+    if (side === 'amp') return `${ampName ?? titleCase(key ?? 'amp')} amp`;
+    return AddOnLogic.pedalName(key);
+  },
+
   knobName(knob) {
+    if (KNOB_NAMES[knob]) return KNOB_NAMES[knob];
     return titleCase(knob).replace(/\bEq\b/g, 'EQ').replace(/\bHz\b/g, 'Hz');
   },
 
@@ -148,8 +169,21 @@ const AddOnLogic = {
     return key && AddOnLogic.knobIds(slot, side, key).length ? key : null;
   },
 
-  /** Ids of a pedal's knob controls on one side, e.g. `prefx_big_fuzz_sustain`. */
+  /**
+   * Ids of the controls a preset keeps: a pedal's knobs on one side (`prefx_big_fuzz_sustain`),
+   * an amp model's knobs and the amp output (`lion_bass`, `amp_output`), or the cab's.
+   */
   knobIds(slot, side, key) {
+    const live = (id) => AddOnLogic.control(slot, id) !== undefined;
+    if (side === 'cab') return CAB_IDS.filter(live);
+    if (side === 'amp') {
+      if (!key) return [];
+      const longer = AMPS.filter((k) => k !== key && k.startsWith(`${key}_`)).map((k) => `${k}_`);
+      const own = slot.controls.items
+        .filter((c) => c.id.startsWith(`${key}_`) && c.initialized.value !== null && !longer.some((p) => c.id.startsWith(p)))
+        .map((c) => c.id);
+      return own.length ? [...own, ...AMP_SHARED.filter(live)] : [];
+    }
     const prefix = `${side}_${key}_`;
     const longer = PEDALS.filter((k) => k && k !== key && k.startsWith(`${key}_`)).map((k) => `${side}_${k}_`);
     return slot.controls.items
@@ -157,16 +191,55 @@ const AddOnLogic = {
       .map((c) => c.id);
   },
 
-  /** The amp chosen in this Paradise: `{ key, name }`. */
-  amp(slot) {
-    const c = AddOnLogic.control(slot, 'amp');
-    if (!c) return { key: null, name: 'unknown amp' };
-    const key = AMPS[Number(c.real.value)] ?? null;
-    const display = c.display.value;
-    return { key, name: display && !isNumberText(display) ? display : key ? titleCase(key) : `amp ${c.real.value}` };
+  /** The control a saved setting goes to: the reverse of `knobOf`. */
+  controlId(side, key, knob) {
+    if (side === 'cab' || (side === 'amp' && AMP_SHARED.includes(knob))) return knob;
+    if (side === 'amp') return `${key}_${knob}`;
+    return `${side}_${key}_${knob}`;
   },
 
-  /** The whole rig as plain data: both sides' five slots and the amp. */
+  /** The name a control's value is saved under: `sustain`, `bass`, `amp_output`, `room`. */
+  knobOf(side, key, id) {
+    if (side === 'cab' || (side === 'amp' && AMP_SHARED.includes(id))) return id;
+    if (side === 'amp') return id.slice(key.length + 1);
+    return id.slice(side.length + key.length + 2);
+  },
+
+  /** The amp chosen in this Paradise: `{ key, name, on }`. */
+  amp(slot) {
+    const c = AddOnLogic.control(slot, 'amp');
+    const power = AddOnLogic.control(slot, 'amp_power');
+    const on = power ? Boolean(power.real.value) : true;
+    if (!c) return { key: null, name: 'unknown amp', on };
+    const key = AMPS[Number(c.real.value)] ?? null;
+    const display = c.display.value;
+    return { key, name: display && !isNumberText(display) ? display : key ? titleCase(key) : `amp ${c.real.value}`, on };
+  },
+
+  /** The cab chosen in this Paradise: `{ name }`, "4x12 UK V30" (or null when this Paradise shows none). */
+  cab(slot) {
+    const c = AddOnLogic.control(slot, 'cab_and_mic');
+    if (!c) return { name: null };
+    const display = c.display.value;
+    return { name: display && !isNumberText(display) ? display : `cab ${c.real.value}` };
+  },
+
+  /**
+   * The amp and the cab shaped like a slot, so the panel shows them as it shows a pedal:
+   * `{ side, n: 0, pedal: { key, name, what }, on }`. `pedal.key` is null when presets can't
+   * work there (an amp model it can't read, or no cab control).
+   */
+  sectionItems(slot) {
+    const amp = AddOnLogic.amp(slot);
+    const ampKey = amp.key && AddOnLogic.knobIds(slot, 'amp', amp.key).length ? amp.key : null;
+    const cab = AddOnLogic.cab(slot);
+    return {
+      amp: { side: 'amp', n: 0, on: amp.on, pedal: { key: ampKey, name: amp.name, what: AddOnLogic.thingName('amp', amp.key, amp.name) } },
+      cab: { side: 'cab', n: 0, on: true, pedal: { key: cab.name ? 'cab' : null, name: cab.name ?? 'no cab', what: 'cab' } },
+    };
+  },
+
+  /** The whole rig as plain data: both sides' five slots, the amp, and the amp and cab shaped as slots (`items`). */
   rig(slot) {
     const sides = {};
     for (const side of SIDES) {
@@ -177,15 +250,15 @@ const AddOnLogic = {
         sides[side].push({ side, n, pedal, on: power ? Boolean(power.real.value) : true });
       }
     }
-    return { sides, amp: AddOnLogic.amp(slot) };
+    return { sides, amp: AddOnLogic.amp(slot), items: AddOnLogic.sectionItems(slot) };
   },
 
-  /** A pedal's current knob values: `{ knob: { real, display } }`. */
+  /** A pedal's (or the amp's, or the cab's) current values: `{ knob: { real, display } }`. */
   capture(slot, side, key) {
     const values = {};
     for (const id of AddOnLogic.knobIds(slot, side, key)) {
       const c = slot.controls.byId(id);
-      values[id.slice(side.length + key.length + 2)] = { real: c.real.value, display: c.display.value ?? String(c.real.value) };
+      values[AddOnLogic.knobOf(side, key, id)] = { real: c.real.value, display: c.display.value ?? String(c.real.value) };
     }
     return values;
   },
@@ -197,27 +270,36 @@ const AddOnLogic = {
   },
 
   /**
-   * Put saved knob values on a pedal, as one undo step. Only knobs that differ are written.
-   * Returns `{ written, missing }`: knob names written, and saved knobs this Paradise lacks.
+   * Put saved values on a pedal (or the amp, or the cab), as one undo step. Only knobs that differ
+   * are written. Returns `{ written, missing }`: knob names written, and saved knobs this Paradise
+   * lacks or can't take (a Paradise 2 cab on v1).
    */
   async apply(session, slot, side, key, values, label = 'Pedal Preset') {
     const written = [];
     const missing = [];
     const changes = [];
     for (const [knob, v] of Object.entries(values)) {
-      const c = AddOnLogic.control(slot, `${side}_${key}_${knob}`);
+      const c = AddOnLogic.control(slot, AddOnLogic.controlId(side, key, knob));
       if (!c || !AddOnLogic.accepts(c, v.real)) { missing.push(knob); continue; }
       if (!close(c.real.value, v.real)) changes.push([c, knob, v.real]);
     }
+    const thing = side === 'cab' ? 'Cab' : AddOnLogic.thingName(side, key);
     if (changes.length) {
       await session.transaction(label, async () => {
         for (const [c, knob, real] of changes) {
-          await AddOnLogic.write(c, real, `${AddOnLogic.pedalName(key)} ${AddOnLogic.knobName(knob)}`);
+          await AddOnLogic.write(c, real, side === 'cab' ? AddOnLogic.knobName(knob) : `${thing} ${AddOnLogic.knobName(knob)}`);
           written.push(knob);
         }
       });
     }
     return { written, missing };
+  },
+
+  /** A cab preset in a few words: "4x12 UK V30 · Room 65 %, Large Warm". */
+  cabSummary(values) {
+    const v = (k) => values?.[k] ? (values[k].display ?? String(values[k].real)) : null;
+    const room = v('room') ? `Room ${v('room')}${v('room_type') ? `, ${v('room_type')}` : ''}` : null;
+    return [v('cab_and_mic'), room].filter(Boolean).join(' · ');
   },
 
   /** "Sustain 6.7 · Tone 4.5 · Volume 5.7" */
@@ -370,7 +452,7 @@ const AddOnLogic = {
 
   isPreset(p) {
     return Boolean(p && typeof p.pedal === 'string' && typeof p.name === 'string' && p.values && typeof p.values === 'object'
-      && SIDES.includes(p.side) && Object.values(p.values).every((v) => v && 'real' in v)
+      && SECTIONS.includes(p.side) && Object.values(p.values).every((v) => v && 'real' in v)
       && (p.notes === undefined || p.notes === null || typeof p.notes === 'string'));
   },
 
@@ -378,20 +460,39 @@ const AddOnLogic = {
     return `p_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
   },
 
-  /** A pedal's presets, by name. */
-  presetsFor(library, key) {
-    return library.presets.filter((p) => p.pedal === key)
+  /** Pedal presets on either side are one pedal's; the amp's and the cab's are their own. */
+  sectionOf(side) {
+    return side === 'amp' || side === 'cab' ? side : 'pedal';
+  },
+
+  /** A pedal's presets (or an amp model's, or the cab's), by name. */
+  presetsFor(library, key, side = 'prefx') {
+    const section = AddOnLogic.sectionOf(side);
+    return library.presets.filter((p) => p.pedal === key && AddOnLogic.sectionOf(p.side) === section)
       .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
   },
 
-  /** The saved preset this pedal is on right now, if its knobs match one exactly. */
-  matching(library, key, current) {
-    return AddOnLogic.presetsFor(library, key).find((p) => AddOnLogic.sameValues(current, p.values));
+  /** The saved preset this pedal (or amp, or cab) is on right now, if its values match one exactly. */
+  matching(library, key, current, side = 'prefx') {
+    return AddOnLogic.presetsFor(library, key, side).find((p) => AddOnLogic.sameValues(current, p.values));
   },
 
-  /** A name not yet used for this pedal: "Name", else "Name 2", "Name 3"... */
-  uniqueName(library, key, name, exceptId) {
-    const taken = new Set(library.presets.filter((p) => p.pedal === key && p.id !== exceptId).map((p) => p.name.toLowerCase()));
+  /**
+   * For a cab preset this Paradise can't load: `{ name, v2 }`, else null. v1 has the first 35 cab
+   * and mic pairs (0 is Direct), so one past those is a Paradise 2 cab.
+   */
+  cabUnavailable(slot, p) {
+    const want = p?.side === 'cab' ? p.values?.cab_and_mic : undefined;
+    if (!want) return null;
+    const c = AddOnLogic.control(slot, 'cab_and_mic');
+    if (!c || AddOnLogic.accepts(c, want.real)) return null;
+    return { name: want.display ?? `cab ${want.real}`, v2: Number(want.real) >= CABS_V1 };
+  },
+
+  /** A name not yet used for this pedal (or amp, or the cab): "Name", else "Name 2", "Name 3"... */
+  uniqueName(library, key, name, exceptId, side = 'prefx') {
+    const section = AddOnLogic.sectionOf(side);
+    const taken = new Set(library.presets.filter((p) => p.pedal === key && AddOnLogic.sectionOf(p.side) === section && p.id !== exceptId).map((p) => p.name.toLowerCase()));
     if (!taken.has(name.toLowerCase())) return name;
     for (let i = 2; ; i++) if (!taken.has(`${name} ${i}`.toLowerCase())) return `${name} ${i}`;
   },
@@ -400,10 +501,16 @@ const AddOnLogic = {
   addPreset(library, { pedal, side, name, values, amp, plugin, notes }) {
     const now = new Date().toISOString();
     const preset = {
-      id: AddOnLogic.newId(), pedal, side, name: AddOnLogic.uniqueName(library, pedal, (name ?? '').trim() || AddOnLogic.pedalName(pedal)),
+      id: AddOnLogic.newId(), pedal, side, name: AddOnLogic.uniqueName(library, pedal, (name ?? '').trim() || AddOnLogic.defaultName(side, pedal, amp), undefined, side),
       values, notes: (notes ?? '').trim(), amp: amp ?? null, plugin: plugin ?? null, created: now, updated: now,
     };
     return [{ ...library, presets: [...library.presets, preset] }, preset];
+  },
+
+  /** The name an unnamed preset gets: the pedal's, "Lion amp", "Cab". */
+  defaultName(side, key, ampName) {
+    if (side === 'cab') return 'Cab';
+    return AddOnLogic.thingName(side, key, side === 'amp' ? ampName : undefined);
   },
 
   /** Replace a preset's knob values (and the amp it was saved on). Notes are kept unless new ones are given. */
@@ -428,7 +535,7 @@ const AddOnLogic = {
   renamePreset(library, id, name) {
     const p = library.presets.find((x) => x.id === id);
     if (!p || !name.trim()) return library;
-    const unique = AddOnLogic.uniqueName(library, p.pedal, name.trim(), id);
+    const unique = AddOnLogic.uniqueName(library, p.pedal, name.trim(), id, p.side);
     return { ...library, presets: library.presets.map((x) => (x.id === id ? { ...x, name: unique } : x)) };
   },
 
@@ -488,7 +595,7 @@ const AddOnLogic = {
     let added = 0;
     let skipped = 0;
     for (const p of presets) {
-      const dup = lib.presets.some((x) => x.pedal === p.pedal && AddOnLogic.sameValues(p.values, x.values) && AddOnLogic.sameValues(x.values, p.values));
+      const dup = lib.presets.some((x) => x.pedal === p.pedal && AddOnLogic.sectionOf(x.side) === AddOnLogic.sectionOf(p.side) && AddOnLogic.sameValues(p.values, x.values) && AddOnLogic.sameValues(x.values, p.values));
       if (dup) { skipped++; continue; }
       [lib] = AddOnLogic.addPreset(lib, p);
       added++;

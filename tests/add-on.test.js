@@ -2,7 +2,8 @@
 //
 // The mock engine does not know Paradise, so each test gives the inserted plugin the controls
 // Paradise v1 shows LUNA, by the names its factory presets use: slot selectors, power switches,
-// the amp, and the knobs of a few pedals on both sides. The values are made up for the tests.
+// the amp, and the knobs of a few pedals on both sides, two amps' knobs, the amp output and the
+// cab section (cab and mic, room, and Paradise 2's room type). The values are made up for the tests.
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
@@ -24,7 +25,9 @@ const KNOBS = {
   shimmer_reverb: { mix: 3, pitch: 12 },
 };
 
-async function connected({ pre = [1, 0, 0, 0, 23], post = [12, 0, 0, 0, 0], amp = 2, preName = {} } = {}) {
+const AMP_KNOBS = { lion: { bass: 5, middle: 6, treble: 7, volume_1: 4 }, ruby: { bass: 3 } };
+
+async function connected({ pre = [1, 0, 0, 0, 23], post = [12, 0, 0, 0, 0], amp = 2, preName = {}, v1 = false } = {}) {
   const engine = new Luna.MockEngine();
   engine.addSession('abc', { name: 'Demo', tracks: ['Guitar', 'Bass'] });
   engine.addPlugin(PARADISE, { name: 'UADx Paradise Guitar Studio', categories: ['Guitar'] });
@@ -47,6 +50,15 @@ async function connected({ pre = [1, 0, 0, 0, 23], post = [12, 0, 0, 0, 0], amp 
     }
   }
   ctl('amp', amp, String(amp));
+  ctl('amp_power', true, 'On');
+  ctl('amp_output', 0, '0.0 dB');
+  for (const [a, knobs] of Object.entries(AMP_KNOBS)) for (const [knob, v] of Object.entries(knobs)) ctl(`${a}_${knob}`, v, String(v));
+  // The cab: v1 has 35 cab and mic pairs and no room type; v2 has 54 and a room type.
+  ctl('cab_and_mic', 20, '4x12 UK V30');
+  engine.setValue(`${slot.path}/controls/cab_and_mic`, 'discrete', true);
+  engine.setValue(`${slot.path}/controls/cab_and_mic`, 'real_values', Array.from({ length: v1 ? 35 : 54 }, (_, i) => i));
+  ctl('room', 40, '40 %');
+  if (!v1) ctl('room_type', 3, 'Large Warm');
   await engine.settled();
   await slot.controls.load();
   await luna.settled();
@@ -86,7 +98,14 @@ describe('finding Paradise', () => {
     expect(rig.sides.prefx.map((s) => s.pedal?.key ?? null)).toEqual(['big_fuzz', null, null, null, 'drip_spring_65_reverb']);
     expect(rig.sides.prefx[0].pedal.name).toBe('Big Fuzz');
     expect(rig.sides.postfx[0].pedal).toEqual({ key: 'trem_65', name: "Trem '65" });
-    expect(rig.amp).toEqual({ key: 'lion', name: 'Lion' });
+    expect(rig.amp).toEqual({ key: 'lion', name: 'Lion', on: true });
+  });
+
+  it('shows the amp and the cab the way it shows a pedal', async () => {
+    const { slot } = await connected();
+    const { amp, cab } = logic.rig(slot).items;
+    expect(amp).toEqual({ side: 'amp', n: 0, on: true, pedal: { key: 'lion', name: 'Lion', what: 'Lion amp' } });
+    expect(cab).toEqual({ side: 'cab', n: 0, on: true, pedal: { key: 'cab', name: '4x12 UK V30', what: 'cab' } });
   });
 
   it("prefers the pedal name LUNA displays when it gives one", async () => {
@@ -147,6 +166,73 @@ describe('capturing and applying a pedal', () => {
     await engine.settled();
     expect(r.written).toEqual([]);
     expect(engine.transactions).toEqual([]);
+  });
+});
+
+describe('the amp and the cab', () => {
+  it("captures an amp model's own knobs and the amp output, and not another model's", async () => {
+    const { slot } = await connected();
+    const v = logic.capture(slot, 'amp', 'lion');
+    expect(Object.keys(v).sort()).toEqual(['amp_output', 'bass', 'middle', 'treble', 'volume_1']);
+    expect(logic.summary({ bass: v.bass, amp_output: v.amp_output })).toBe('Bass 5 · Amp Output 0.0 dB');
+    expect(logic.knobIds(slot, 'amp', 'ruby')).toEqual(['ruby_bass', 'amp_output']);
+  });
+
+  it('loads an amp preset onto that model, as one undo step', async () => {
+    const { engine, session, slot } = await connected();
+    const saved = { ...logic.capture(slot, 'amp', 'lion'), bass: { real: 8, display: '8' }, amp_output: { real: -3, display: '-3.0 dB' } };
+    const r = await logic.apply(session, slot, 'amp', 'lion', saved, 'Amp Preset: Crunch');
+    await engine.settled();
+    expect(r).toEqual({ written: ['bass', 'amp_output'], missing: [] });
+    const v = (id) => engine.value(`${slot.path}/controls/${id}`, 'real_value');
+    expect([v('lion_bass'), v('amp_output'), v('ruby_bass'), v('amp')]).toEqual([8, -3, 3, 2]);
+    expect(engine.transactions).toEqual(['begin', 'commit']);
+  });
+
+  it('captures and loads the cab: cab and mic, room and room type', async () => {
+    const { engine, session, slot } = await connected();
+    const v = logic.capture(slot, 'cab', 'cab');
+    expect(v).toEqual({ cab_and_mic: { real: 20, display: '4x12 UK V30' }, room: { real: 40, display: '40 %' }, room_type: { real: 3, display: 'Large Warm' } });
+    expect(logic.summary(v)).toBe('Cab 4x12 UK V30 · Room 40 % · Room Type Large Warm');
+    expect(logic.cabSummary(v)).toBe('4x12 UK V30 · Room 40 %, Large Warm');
+    expect(logic.cabSummary({ cab_and_mic: v.cab_and_mic, room: v.room })).toBe('4x12 UK V30 · Room 40 %');
+    const r = await logic.apply(session, slot, 'cab', 'cab', { cab_and_mic: { real: 40, display: '4x12 UK JB Split' }, room: { real: 10, display: '10 %' }, room_type: { real: 3, display: 'Large Warm' } }, 'Cab Preset: Tight');
+    await engine.settled();
+    expect(r).toEqual({ written: ['cab_and_mic', 'room'], missing: [] });
+    expect(engine.value(`${slot.path}/controls/cab_and_mic`, 'real_value')).toBe(40);
+  });
+
+  it('on Paradise 1, leaves a Paradise 2 cab out, loads the room, and says which cab', async () => {
+    const { engine, session, slot } = await connected({ v1: true });
+    await luna_settle(slot);
+    const p = { side: 'cab', pedal: 'cab', name: 'Big Split', values: { cab_and_mic: { real: 39, display: '4x12 UK JB Split' }, room: { real: 70, display: '70 %' }, room_type: { real: 1, display: 'Small' } } };
+    expect(logic.cabUnavailable(slot, p)).toEqual({ name: '4x12 UK JB Split', v2: true });
+    expect(logic.cabUnavailable(slot, { ...p, values: { ...p.values, cab_and_mic: { real: 20, display: '4x12 UK V30' } } })).toBeNull();
+    const r = await logic.apply(session, slot, 'cab', 'cab', p.values);
+    await engine.settled();
+    expect(r).toEqual({ written: ['room'], missing: ['cab_and_mic', 'room_type'] });
+    expect(engine.value(`${slot.path}/controls/cab_and_mic`, 'real_value')).toBe(20);
+  });
+
+  it('keeps amp and cab presets apart from pedal presets, by model, through storage and sharing', () => {
+    const lion = { bass: { real: 5, display: '5' }, amp_output: { real: 0, display: '0.0 dB' } };
+    const cab = { cab_and_mic: { real: 20, display: '4x12 UK V30' }, room: { real: 40, display: '40 %' } };
+    let lib = logic.emptyLibrary();
+    let a; let b; let c;
+    [lib, a] = logic.addPreset(lib, { pedal: 'lion', side: 'amp', name: '', values: lion, amp: 'Lion' });
+    [lib, b] = logic.addPreset(lib, { pedal: 'lion', side: 'amp', name: '', values: lion, amp: 'Lion' });
+    [lib, c] = logic.addPreset(lib, { pedal: 'cab', side: 'cab', name: '', values: cab, amp: 'Lion' });
+    [lib] = logic.addPreset(lib, { pedal: 'big_fuzz', side: 'prefx', name: 'Wall', values: { sustain: { real: 1, display: '1' } } });
+    expect([a.name, b.name, c.name]).toEqual(['Lion amp', 'Lion amp 2', 'Cab']);
+    expect(logic.presetsFor(lib, 'lion', 'amp').map((p) => p.id)).toEqual([a.id, b.id]);
+    expect(logic.presetsFor(lib, 'lion', 'prefx')).toEqual([]);
+    expect(logic.presetsFor(lib, 'cab', 'cab').map((p) => p.id)).toEqual([c.id]);
+    expect(logic.matching(lib, 'lion', { ...lion }, 'amp')?.id).toBe(a.id);
+    expect(logic.parseLibrary(JSON.stringify(lib))).toEqual(lib);
+    const { presets } = logic.readShared(logic.shareText([a, c]));
+    expect(presets.map((p) => [p.side, p.pedal])).toEqual([['amp', 'lion'], ['cab', 'cab']]);
+    const [, added, skipped] = logic.importPresets(lib, presets);
+    expect([added, skipped]).toEqual([0, 2]);
   });
 });
 

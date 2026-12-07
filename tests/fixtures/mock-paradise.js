@@ -1,8 +1,11 @@
 // For `ua-builder probe --mock tests/fixtures/mock-paradise.js`: a session whose Guitar track has
-// Paradise on insert 1, with made-up values, and two saved presets in the library.
+// Paradise on insert 1, with made-up values, and a few saved presets (pedal, amp, cab) in the library.
 localStorage.setItem('com.neilsattin.pedal_presets:library', JSON.stringify({ version: 1, presets: [
   { id: 'p1', pedal: 'big_fuzz', side: 'prefx', name: 'Woolly Wall', amp: 'Lion', values: { sustain: { real: 9, display: '9.0' }, tone: { real: 3, display: '3.0' }, volume: { real: 6, display: '6.0' } } },
   { id: 'p2', pedal: 'big_fuzz', side: 'prefx', name: 'Gentle Hair', amp: 'Ruby', values: { sustain: { real: 6.7, display: '6.7' }, tone: { real: 4.5, display: '4.5' }, volume: { real: 5.7, display: '5.7' } } },
+  { id: 'p3', pedal: 'lion', side: 'amp', name: 'Plexi Crunch', amp: 'Lion', values: { bass: { real: 6, display: '6.0' }, middle: { real: 7.5, display: '7.5' }, treble: { real: 6.5, display: '6.5' }, volume_1: { real: 8, display: '8.0' }, amp_output: { real: -2, display: '-2.0 dB' } } },
+  { id: 'p4', pedal: 'cab', side: 'cab', name: 'Big room', amp: 'Lion', values: { cab_and_mic: { real: 20, display: '4x12 UK V30' }, room: { real: 65, display: '65 %' }, room_type: { real: 3, display: 'Large Warm' } } },
+  { id: 'p5', pedal: 'cab', side: 'cab', name: 'Tight', amp: 'Lion', values: { cab_and_mic: { real: 40, display: '4x12 UK JB Split' }, room: { real: 10, display: '10 %' }, room_type: { real: 0, display: 'Small' } } },
 ] }));
 globalThis.LunaMockSetup = (engine) => {
   globalThis.mockEngine = engine; // lets a probe change Paradise from LUNA's side
@@ -20,5 +23,11 @@ globalThis.LunaMockSetup = (engine) => {
     picks[side].forEach((idx, i) => { ctl(`${side}_${i + 1}`, idx); ctl(`${side}_${i + 1}_power`, i !== 4 || side === 'prefx', 'On'); });
     for (const [p, ks] of Object.entries(knobs)) for (const [k, v] of Object.entries(ks)) ctl(`${side}_${p}_${k}`, v, v.toFixed(1));
   }
-  ctl('amp', 2);
+  ctl('amp', 2, 'Lion');
+  ctl('amp_power', true, 'On');
+  ctl('amp_output', 0, '0.0 dB');
+  for (const [k, v] of Object.entries({ bass: 6, middle: 7.5, treble: 6.5, volume_1: 8, presence: 5 })) ctl(`lion_${k}`, v, v.toFixed(1));
+  ctl('cab_and_mic', 20, '4x12 UK V30');
+  ctl('room', 40, '40 %');
+  ctl('room_type', 3, 'Large Warm');
 };

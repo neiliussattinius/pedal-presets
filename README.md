@@ -7,8 +7,8 @@ Guitar Studio.
 
 Paradise saves presets for the whole plugin. Pedal Presets saves them for one pedal at a time: dial
 in a Big Fuzz you love, save it, and bring it back on any track, whatever amp and other pedals are
-around it. It can also save a whole pedalboard, one for the pedals before the amp and one for the
-pedals after it.
+around it. The amp and the cab get presets of their own too. It can also save a whole pedalboard,
+one for the pedals before the amp and one for the pedals after it.
 
 ![Pedal Presets in its own window beside Paradise Guitar Studio 2 in LUNA](docs/paradisePedalPresets.png)
 
@@ -30,8 +30,8 @@ LUNA may need a relaunch before a newly installed Add On shows in its Add Ons me
 
 On the Timeline (or the Mixer), choose Pedal Presets from LUNA's Add Ons menu, under Browsers. It
 opens docked in the side panel beside the Timeline. Select a track with Paradise Guitar Studio on
-it: the panel shows that Paradise as it is set up, the five pedal slots before the amp, the amp, and
-the five slots after it. It follows the track you select in LUNA.
+it: the panel shows that Paradise as it is set up, the five pedal slots before the amp, the amp and
+the cab, and the five slots after it. It follows the track you select in LUNA.
 
 That's all you need with Paradise on a track. If you'd rather have Pedal Presets in its own window,
 set **Show as** at the top of the panel to floating; it then floats above LUNA's pages, and you can
@@ -75,6 +75,15 @@ loading a preset, with its three choices; the boards saved for the pedals after 
 - The **i** button beside a preset shows its settings and lets you rename it, add a note, share it
   or delete it. The bin button deletes too, after asking.
 
+**The amp and the cab**
+
+- Under **Amp and cab**, between the two sides, the amp and the cab each have Save and Presets,
+  and work the way a pedal does.
+- An amp preset keeps that amp's knobs and the amp output. It belongs to the amp: a Lion's presets
+  show while Paradise is on the Lion. To use another amp's presets, choose that amp in Paradise.
+- A cab preset keeps the cab and mic, the room, and on Paradise 2 the room type. Cab presets aren't
+  tied to an amp, so any of them loads with any amp.
+
 **Pedalboards**
 
 - **Save board** at the top of each side (before the amp, after the amp) stores that whole side:
@@ -87,7 +96,8 @@ loading a preset, with its three choices; the boards saved for the pedals after 
 Presets and boards saved on either version load on the other. Paradise 2 adds pedals Paradise 1
 doesn't have (Fil-Tron, Tone Boost, Gate, Reverse Delay, Shimmer Reverb). A board that uses them
 says "Needs Paradise 2" in the list; loaded on Paradise 1, the rest of the board loads and those
-slots are left empty.
+slots are left empty. The same goes for the cabs only Paradise 2 has: a cab preset with one of them
+sets the room on Paradise 1 and leaves the cab as it is.
 
 **Sharing**
 
