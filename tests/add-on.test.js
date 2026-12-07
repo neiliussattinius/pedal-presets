@@ -427,7 +427,7 @@ describe('Everything: the whole of Paradise in one preset', () => {
       combo: { ...saved.combo, cabValues: { ...saved.combo.cabValues, room: { real: 70, display: '70 %' } } },
       extras: { ...saved.extras, output: { real: -3, display: '-3.0 dB' } },
     };
-    // As LUNA did on 12/7 for a 224 Reverb time its program held lower: invalid_value for one knob.
+    // As LUNA did on 12/7 for a 224 Reverb's Bass Reverb Time: invalid_value for one knob.
     const sustain = slot.controls.byId('prefx_big_fuzz_sustain');
     const realSet = sustain.real.set.bind(sustain.real);
     sustain.real.set = (x) => (x === 9 ? Promise.reject(Object.assign(new Error('invalid'), { code: 'uasrv.invalid_value' })) : realSet(x));
@@ -693,5 +693,40 @@ describe('a board saved on Paradise 2, loaded on v1', () => {
     expect(logic.accepts({ discrete: { value: false }, realValues: { value: [] } }, 1234.5)).toBe(true);
     const refused = { real: { set: () => Promise.reject(Object.assign(new Error('set /sessions/x/... invalid'), { code: 'uasrv.invalid_value' })) } };
     await expect(logic.write(refused, 30, 'slot 3')).rejects.toThrow('Paradise refused slot 3 = 30 (uasrv.invalid_value)');
+  });
+
+  it('sets a 224 Reverb knob by its position when LUNA refuses its raw number', async () => {
+    // Live 12/7: the 224's Mix reads 16384 at 50 %, and LUNA refused 23101 (70.5 %) as a real value.
+    const no = () => Promise.reject(Object.assign(new Error('invalid'), { code: 'uasrv.invalid_value' }));
+    const knob = (id, normalizedSet) => ({ id, real: { set: no }, normalized: { set: normalizedSet } });
+    const at = [];
+    await logic.write(knob('prefx_reverb_224_mix', async (n) => { at.push(n); }), 23101, '224 Reverb Mix');
+    await logic.write(knob('postfx_reverb_224_bass_reverb_time', async (n) => { at.push(n); }), 16384, '224 Reverb Bass Reverb Time');
+    expect(at).toEqual([23101 / 32768, 0.5]);
+    // Any other knob, or a position LUNA refuses too, is reported as before.
+    await expect(logic.write(knob('prefx_big_fuzz_tone', async () => {}), 3, 'Big Fuzz Tone')).rejects.toThrow('Paradise refused Big Fuzz Tone = 3 (uasrv.invalid_value)');
+    await expect(logic.write(knob('prefx_reverb_224_mix', no), 23101, '224 Reverb Mix')).rejects.toThrow('Paradise refused 224 Reverb Mix = 23101');
+  });
+
+  it('writes every 224 Reverb knob after a change of program, which resets them', async () => {
+    const { engine, session, slot } = await connected({ pre: [14, 0, 0, 0, 0] });
+    const ctl = (id, real) => engine.addControl(`${slot.path}/controls/prefx_reverb_224_${id}`, 'parameter', {
+      discrete: false, value: real, real, str: String(real), automatable: true, normalized: 0.5 });
+    // Paradise lists the knobs before the program; RoomA's own settings are on them already.
+    ctl('bass_reverb_time', 10240); ctl('mix', 16384); ctl('program', 1);
+    await engine.settled();
+    const values = { bass_reverb_time: { real: 16384, display: ' 3.0 s' }, mix: { real: 16384, display: '50.0%' }, program: { real: 0, display: 'RoomA' } };
+    const r = await logic.apply(session, slot, 'prefx', 'reverb_224', values);
+    expect(r.written).toEqual(['program', 'bass_reverb_time', 'mix']);   // mix too, though it matched
+    // With the program already right, only what differs.
+    await engine.settled();
+    engine.setValue(`${slot.path}/controls/prefx_reverb_224_bass_reverb_time`, 'real_value', 10240);
+    await engine.settled();
+    expect((await logic.apply(session, slot, 'prefx', 'reverb_224', values)).written).toEqual(['bass_reverb_time']);
+    // A board does the same.
+    engine.setValue(`${slot.path}/controls/prefx_reverb_224_program`, 'real_value', 1);
+    await engine.settled();
+    const plan = logic.planBoard(slot, 'prefx', [{ n: 1, sel: 14, pedal: 'reverb_224', on: true, values }]);
+    expect(plan.writes.map(([, , what]) => what)).toEqual(['224 Reverb Program', '224 Reverb Bass Reverb Time', '224 Reverb Mix']);
   });
 });

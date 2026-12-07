@@ -94,7 +94,7 @@ function refusedNote(refused) {
   if (!refused?.length) return null;
   const n = refused.length;
   const list = shortList(refused.map((x) => `${x.what} ${String(x.display).trim()}`));
-  return `Paradise wouldn't take ${list}, so ${n > 1 ? 'those were' : 'that was'} left as ${n > 1 ? 'they were' : 'it was'} (a knob's range can depend on another setting, like a reverb's program).`;
+  return `Paradise wouldn't take ${list}, so ${n > 1 ? 'those were' : 'that was'} left as ${n > 1 ? 'they were' : 'it was'}.`;
 }
 
 // Saved values without the ones Paradise refused, for a pedal's baseline after a load.

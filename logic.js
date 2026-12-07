@@ -69,6 +69,12 @@ const EXTRA_NAMES = {
   amp_power: 'Amp on/off', gate_enable: 'Noise gate on/off', output: 'Output',
 };
 const SIDE_NAMES = { prefx: 'before the amp', postfx: 'after the amp' };
+// The 224 Reverb's times, pre-delay and mix read to LUNA as raw numbers, 0 to 32768 (16384 is half
+// way, 3.0 s on a Bass Reverb Time), where every other knob reads in its own units. Paradise's own
+// presets store them so, but LUNA refuses those numbers back (uasrv.invalid_value, 12/7), so they
+// are set by their position (the number / 32768) instead. Paradise 1 and 2 alike.
+const RAW_KNOBS = /_reverb_224_(bass_reverb_time|mid_reverb_time|treble_reverb_time|pre_delay|mix)$/;
+const RAW_FULL = 32768;
 const SLOTS_PER_SIDE = 5;
 const PARADISE = /paradise_guitar_studio/i;
 const STORAGE_KEY = 'com.neilsattin.pedal_presets:library';
@@ -128,21 +134,43 @@ const AddOnLogic = {
     return steps.some((x) => (typeof x === 'boolean' || typeof v === 'boolean') ? Boolean(x) === Boolean(v) : close(x, v));
   },
 
-  /** Write `v` to control `c`, saying which control it was if LUNA refuses it. */
+  /**
+   * Write `v` to control `c`, saying which control it was if LUNA refuses it. A 224 Reverb knob
+   * LUNA refuses by its raw number is set by its position instead (see RAW_KNOBS).
+   */
   async write(c, v, what) {
     try {
       await c.real.set(v);
     } catch (e) {
+      const at = e.code === 'uasrv.invalid_value' ? AddOnLogic.rawPosition(c, v) : undefined;
+      if (at !== undefined && c.normalized?.set) {
+        try { await c.normalized.set(at); return; } catch { /* report the first refusal */ }
+      }
       throw Object.assign(new Error(`Paradise refused ${what} = ${v} (${e.code ?? e.message})`), { code: e.code });
     }
   },
 
+  /** The 0..1 position of raw value `v` on a 224 Reverb knob (RAW_KNOBS); undefined for any other. */
+  rawPosition(c, v) {
+    if (typeof v !== 'number' || !RAW_KNOBS.test(AddOnLogic.controlIdOf(c))) return undefined;
+    return Math.min(1, Math.max(0, v / RAW_FULL));
+  },
+
+  /**
+   * A pedal's saved knobs with its program first. Choosing a 224 Reverb program puts that
+   * program's own settings on its knobs (RoomA: 1.8 s, 1.8 s, 4.40 kHz, 33 ms, 50 %; seen live
+   * 12/7), so when the program changes every knob is written after it, not only those that differ.
+   */
+  programFirst(values) {
+    return Object.entries(values ?? {}).sort(([a], [b]) => (b === 'program') - (a === 'program'));
+  },
+
   /**
    * Planned writes (`[control, value, what, display]`), made as one undo step. A value Paradise
-   * refuses (uasrv.invalid_value) is skipped and the rest still written: on 12/7 a 224 Reverb saved
-   * with a 3.0 s Bass Reverb Time was refused while its program (RoomA) held it to 1.8 s, and that
-   * one knob stopped a whole Everything load before the amp and cab. Any other error (the session
-   * gone) stops the load as before. Returns the skipped writes: `[{ id, what, display }]`.
+   * refuses (uasrv.invalid_value) is skipped and the rest still written: on 12/7 a 224 Reverb's
+   * Bass Reverb Time (see RAW_KNOBS) was refused, and that one knob stopped a whole Everything load
+   * before the amp and cab. Any other error (the session gone) stops the load as before. Returns
+   * the skipped writes: `[{ id, what, display }]`.
    */
   async runWrites(session, label, writes) {
     const refused = [];
@@ -336,10 +364,13 @@ const AddOnLogic = {
     const written = [];
     const missing = [];
     const changes = [];
-    for (const [knob, v] of Object.entries(values)) {
+    let reset = false; // the program changes, so every knob after it is written (see programFirst)
+    for (const [knob, v] of AddOnLogic.programFirst(values)) {
       const c = AddOnLogic.control(slot, AddOnLogic.controlId(side, key, knob));
       if (!c || !AddOnLogic.accepts(c, v.real)) { missing.push(knob); continue; }
-      if (!close(c.real.value, v.real)) changes.push([c, knob, v.real]);
+      const differs = !close(c.real.value, v.real);
+      if (differs && knob === 'program') reset = true;
+      if (differs || reset) changes.push([c, knob, v.real]);
     }
     const thing = side === 'cab' ? 'Cab' : AddOnLogic.thingName(side, key);
     const refused = await AddOnLogic.runWrites(session, label, changes.map(([c, knob, real]) => {
@@ -573,11 +604,14 @@ const AddOnLogic = {
     }
     for (const s of slots) {
       if (!s.pedal || left.has(s.n)) continue;
-      for (const [knob, v] of Object.entries(s.values ?? {})) {
+      let reset = moved.has(s.pedal);
+      for (const [knob, v] of AddOnLogic.programFirst(s.values)) {
         const c = AddOnLogic.control(slot, `${side}_${s.pedal}_${knob}`);
         const what = `${AddOnLogic.pedalName(s.pedal)} ${AddOnLogic.knobName(knob)}`;
         if (!c || !AddOnLogic.accepts(c, v.real)) { missing.push(what); continue; }
-        if (moved.has(s.pedal) || !close(c.real.value, v.real)) writes.push([c, v.real, what, v.display]);
+        const differs = !close(c.real.value, v.real);
+        if (differs && knob === 'program') reset = true;
+        if (differs || reset) writes.push([c, v.real, what, v.display]);
       }
     }
     return { writes, missing, unavailable };
