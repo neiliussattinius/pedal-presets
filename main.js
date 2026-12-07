@@ -89,6 +89,21 @@ function shortList(items) {
   return items.length <= 4 ? listWords(items) : `${items.slice(0, 3).join(', ')} and ${items.length - 3} more`;
 }
 
+// The line for values Paradise wouldn't take during a load (see AddOnLogic.runWrites).
+function refusedNote(refused) {
+  if (!refused?.length) return null;
+  const n = refused.length;
+  const list = shortList(refused.map((x) => `${x.what} ${String(x.display).trim()}`));
+  return `Paradise wouldn't take ${list}, so ${n > 1 ? 'those were' : 'that was'} left as ${n > 1 ? 'they were' : 'it was'} (a knob's range can depend on another setting, like a reverb's program).`;
+}
+
+// Saved values without the ones Paradise refused, for a pedal's baseline after a load.
+function withoutRefused(side, pedal, values, refused) {
+  const ids = new Set((refused ?? []).map((x) => x.id));
+  if (!ids.size) return values;
+  return Object.fromEntries(Object.entries(values ?? {}).filter(([k]) => !ids.has(L.controlId(side, pedal, k))));
+}
+
 function say(text) {
   $('msg').textContent = text ?? '';
   clearTimeout(say.timer);
@@ -900,11 +915,14 @@ async function loadPedal(s, values, label, presetId, name, keptLine = `What you 
     const current = L.capture(slot, s.side, s.pedal.key);
     keepIfUnsaved(k, current, Boolean(L.matching(library, s.pedal.key, current, s.side)), keptLine, sameValues);
     const r = await L.apply(session, slot, s.side, s.pedal.key, values, label);
-    baseline.set(k, { ...current, ...values });
+    baseline.set(k, { ...current, ...withoutRefused(s.side, s.pedal.key, values, r.refused) });
     if (presetId) lastLoaded.set(k, presetId); else lastLoaded.delete(k);
     // Room Type is Paradise 2's alone; a cab preset saved there loads its room on v1 without a word.
     const others = r.missing.filter((k2) => k2 !== 'room_type');
-    say(others.length ? `Loaded "${name}". This Paradise has no ${others.map(L.knobName).join(', ')} control there, so that part was skipped.` : '');
+    const notes = [];
+    if (others.length) notes.push(`This Paradise has no ${others.map(L.knobName).join(', ')} control there, so that part was skipped.`);
+    if (r.refused.length) notes.push(refusedNote(r.refused));
+    say(notes.length ? `Loaded "${name}" in part. ${notes.join(' ')}` : '');
   } catch (e) {
     say(`Couldn't load "${name}": ${e.message}`);
   } finally {
@@ -923,8 +941,9 @@ async function loadBoard(side, slots, label, boardId, name, keptLine = `What you
     keepIfUnsaved(bk, current, Boolean(L.matchingBoard(library, side, current)), keptLine, sameBoard);
     const r = await L.applyBoard(session, slot, side, slots, label);
     const left = new Set(r.unavailable.map((u) => u.n));
-    for (const s of slots) if (s.pedal && !left.has(s.n)) baseline.set(keyFor(side, s.pedal), { ...L.capture(slot, side, s.pedal), ...s.values });
+    for (const s of slots) if (s.pedal && !left.has(s.n)) baseline.set(keyFor(side, s.pedal), { ...L.capture(slot, side, s.pedal), ...withoutRefused(side, s.pedal, s.values, r.refused) });
     // Only part of the board fits this Paradise: the side isn't on the board, so don't show it as edited from it.
+    // A value Paradise refused still counts as loaded: it shows as edited, and Update keeps what Paradise took.
     if (boardId && !r.unavailable.length) lastLoaded.set(bk, boardId); else lastLoaded.delete(bk);
     // This side's pedals were just set by the board, not by a pedal preset.
     for (const key of [...lastLoaded.keys()]) if (key.startsWith(`${slot.path}|${side}|`)) lastLoaded.delete(key);
@@ -936,6 +955,7 @@ async function loadBoard(side, slots, label, boardId, name, keptLine = `What you
       notes.push(`This Paradise has no ${listWords(names, 'or')}${v2}, so ${where.length > 1 ? `slots ${listWords(where)} are` : `slot ${where[0]} is`} left empty.`);
     }
     if (r.missing.length) notes.push(`It couldn't set ${shortList(r.missing)}, so ${r.missing.length > 1 ? 'those were' : 'that was'} skipped.`);
+    if (r.refused.length) notes.push(refusedNote(r.refused));
     say(notes.length ? `Loaded "${name}" in part. ${notes.join(' ')}` : '');
   } catch (e) {
     say(`Couldn't load "${name}": ${e.message}`);
@@ -966,6 +986,7 @@ async function loadCombo(combo, label, comboId, name, keptLine = `What you had b
       notes.push(`This Paradise has no ${listWords(gone.map((g) => g.name), 'or')}${v2}, so ${gone.length > 1 ? 'those were' : 'that was'} left as ${gone.length > 1 ? 'they are' : 'it is'}.`);
     }
     if (r.missing.length) notes.push(`It couldn't set ${shortList(r.missing)}, so ${r.missing.length > 1 ? 'those were' : 'that was'} skipped.`);
+    if (r.refused.length) notes.push(refusedNote(r.refused));
     say(notes.length ? `Loaded "${name}" in part. ${notes.join(' ')}` : '');
   } catch (e) {
     say(`Couldn't load "${name}": ${e.message}`);
@@ -988,7 +1009,7 @@ async function loadRig(rig, label, rigId, name, keptLine = `What you had before 
     for (const key of [...lastLoaded.keys()]) if (key.startsWith(`${slot.path}|`)) lastLoaded.delete(key);
     for (const side of L.SIDES) {
       const left = new Set(r.unavailable[side].map((u) => u.n));
-      for (const s of rig[side] ?? []) if (s.pedal && !left.has(s.n)) baseline.set(keyFor(side, s.pedal), { ...L.capture(slot, side, s.pedal), ...s.values });
+      for (const s of rig[side] ?? []) if (s.pedal && !left.has(s.n)) baseline.set(keyFor(side, s.pedal), { ...L.capture(slot, side, s.pedal), ...withoutRefused(side, s.pedal, s.values, r.refused) });
     }
     savedCombo();
     const gone = [r.ampLeft, r.cabLeft].filter(Boolean);
@@ -1007,6 +1028,7 @@ async function loadRig(rig, label, rigId, name, keptLine = `What you had before 
       notes.push(`This Paradise has no ${listWords(gone.map((g) => g.name), 'or')}${v2}, so ${gone.length > 1 ? 'those were' : 'that was'} left as ${gone.length > 1 ? 'they are' : 'it is'}.`);
     }
     if (r.missing.length) notes.push(`It couldn't set ${shortList(r.missing)}, so ${r.missing.length > 1 ? 'those were' : 'that was'} skipped.`);
+    if (r.refused.length) notes.push(refusedNote(r.refused));
     say(notes.length ? `Loaded "${name}" in part. ${notes.join(' ')}` : '');
   } catch (e) {
     say(`Couldn't load "${name}": ${e.message}`);

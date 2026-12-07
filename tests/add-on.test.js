@@ -151,7 +151,7 @@ describe('capturing and applying a pedal', () => {
     engine.touches.length = 0;
     const r = await logic.apply(session, slot, 'prefx', 'big_fuzz', saved, 'Pedal Preset: Wall');
     await engine.settled();
-    expect(r).toEqual({ written: ['sustain', 'volume'], missing: [] });
+    expect(r).toEqual({ written: ['sustain', 'volume'], missing: [], refused: [] });
     expect(engine.value(`${slot.path}/controls/prefx_big_fuzz_sustain`, 'real_value')).toBe(9.1);
     expect(engine.value(`${slot.path}/controls/prefx_big_fuzz_volume`, 'real_value')).toBe(2.5);
     expect(engine.value(`${slot.path}/controls/postfx_big_fuzz_sustain`, 'real_value')).toBe(6.7);
@@ -165,7 +165,7 @@ describe('capturing and applying a pedal', () => {
     const saved = { speed: { real: 2.2, display: '2.2' }, wobble: { real: 1, display: '1' } };
     const r = await logic.apply(session, slot, 'prefx', 'trem_65', saved);
     await engine.settled();
-    expect(r).toEqual({ written: ['speed'], missing: ['wobble'] });
+    expect(r).toEqual({ written: ['speed'], missing: ['wobble'], refused: [] });
     expect(engine.value(`${slot.path}/controls/prefx_trem_65_speed`, 'real_value')).toBe(2.2);
   });
 
@@ -192,7 +192,7 @@ describe('the amp and the cab', () => {
     const saved = { ...logic.capture(slot, 'amp', 'lion'), bass: { real: 8, display: '8' }, amp_output: { real: -3, display: '-3.0 dB' } };
     const r = await logic.apply(session, slot, 'amp', 'lion', saved, 'Amp Preset: Crunch');
     await engine.settled();
-    expect(r).toEqual({ written: ['bass', 'amp_output'], missing: [] });
+    expect(r).toEqual({ written: ['bass', 'amp_output'], missing: [], refused: [] });
     const v = (id) => engine.value(`${slot.path}/controls/${id}`, 'real_value');
     expect([v('lion_bass'), v('amp_output'), v('ruby_bass'), v('amp')]).toEqual([8, -3, 3, 2]);
     expect(engine.transactions).toEqual(['begin', 'commit']);
@@ -208,7 +208,7 @@ describe('the amp and the cab', () => {
     expect(logic.cabSummary(v, { cab: false })).toBe('Room 40 %, Large Warm');
     const r = await logic.apply(session, slot, 'cab', 'cab_20', { cab_and_mic: { real: 40, display: '4x12 UK JB Split' }, room: { real: 10, display: '10 %' }, room_type: { real: 3, display: 'Large Warm' } }, 'Cab Preset: Tight');
     await engine.settled();
-    expect(r).toEqual({ written: ['cab_and_mic', 'room'], missing: [] });
+    expect(r).toEqual({ written: ['cab_and_mic', 'room'], missing: [], refused: [] });
     expect(engine.value(`${slot.path}/controls/cab_and_mic`, 'real_value')).toBe(40);
   });
 
@@ -218,7 +218,7 @@ describe('the amp and the cab', () => {
     const r = await logic.apply(session, slot, 'cab', 'cab_20', saved);
     await engine.settled();
     await luna_settle(slot);
-    expect(r).toEqual({ written: ['room'], missing: ['room_type'] });
+    expect(r).toEqual({ written: ['room'], missing: ['room_type'], refused: [] });
     expect(logic.sameValues(logic.capture(slot, 'cab', 'cab_20'), saved)).toBe(true);
     expect(logic.sameValues({}, saved)).toBe(false);
   });
@@ -416,6 +416,30 @@ describe('Everything: the whole of Paradise in one preset', () => {
     const [lib2, added] = logic.importRigs(logic.emptyLibrary(), rigs);
     expect([added, lib2.rigs[0].name, lib2.rigs[0].notes]).toEqual([1, 'Late Night', 'Bridge pickup']);
     expect(logic.deletePreset(lib, r.id).rigs).toEqual([]);
+  });
+
+  it('skips a value Paradise refuses and loads the rest, but stops if the session is gone', async () => {
+    const { engine, session, slot } = await connected();
+    const saved = logic.captureRig(slot);
+    const rig = {
+      ...saved,
+      prefx: saved.prefx.map((s) => (s.n === 1 ? { ...s, values: { ...s.values, sustain: { real: 9, display: '9.0' }, tone: { real: 2, display: '2.0' } } } : s)),
+      combo: { ...saved.combo, cabValues: { ...saved.combo.cabValues, room: { real: 70, display: '70 %' } } },
+      extras: { ...saved.extras, output: { real: -3, display: '-3.0 dB' } },
+    };
+    // As LUNA did on 12/7 for a 224 Reverb time its program held lower: invalid_value for one knob.
+    const sustain = slot.controls.byId('prefx_big_fuzz_sustain');
+    const realSet = sustain.real.set.bind(sustain.real);
+    sustain.real.set = (x) => (x === 9 ? Promise.reject(Object.assign(new Error('invalid'), { code: 'uasrv.invalid_value' })) : realSet(x));
+    const r = await logic.applyRig(session, slot, rig, 'Everything: Night');
+    await engine.settled();
+    const at = v(engine, slot);
+    expect([at('prefx_big_fuzz_sustain'), at('prefx_big_fuzz_tone'), at('room'), at('output')]).toEqual([6.7, 2, 70, -3]);
+    expect(r.refused).toEqual([{ id: 'prefx_big_fuzz_sustain', what: 'Big Fuzz Sustain', display: '9.0' }]);
+    expect(engine.transactions).toEqual(['begin', 'commit']);
+    // Any other refusal (the session closed under it) still stops the load.
+    sustain.real.set = () => Promise.reject(Object.assign(new Error('gone'), { code: 'uasrv.invalid_object' }));
+    await expect(logic.applyRig(session, slot, { ...rig, prefx: rig.prefx.map((s) => (s.n === 1 ? { ...s, values: { sustain: { real: 1, display: '1.0' } } } : s)) })).rejects.toThrow('uasrv.invalid_object');
   });
 
   it('recognises on Paradise 1 an Everything preset saved there by Paradise 2 (room type and gate position aside)', async () => {

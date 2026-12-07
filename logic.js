@@ -133,16 +133,36 @@ const AddOnLogic = {
     try {
       await c.real.set(v);
     } catch (e) {
-      throw new Error(`Paradise refused ${what} = ${v} (${e.code ?? e.message})`);
+      throw Object.assign(new Error(`Paradise refused ${what} = ${v} (${e.code ?? e.message})`), { code: e.code });
     }
   },
 
-  /** Planned writes (`[control, value, what]`), made as one undo step. */
+  /**
+   * Planned writes (`[control, value, what, display]`), made as one undo step. A value Paradise
+   * refuses (uasrv.invalid_value) is skipped and the rest still written: on 12/7 a 224 Reverb saved
+   * with a 3.0 s Bass Reverb Time was refused while its program (RoomA) held it to 1.8 s, and that
+   * one knob stopped a whole Everything load before the amp and cab. Any other error (the session
+   * gone) stops the load as before. Returns the skipped writes: `[{ id, what, display }]`.
+   */
   async runWrites(session, label, writes) {
-    if (!writes.length) return;
+    const refused = [];
+    if (!writes.length) return refused;
     await session.transaction(label, async () => {
-      for (const [c, v, what] of writes) await AddOnLogic.write(c, v, what);
+      for (const [c, v, what, display] of writes) {
+        try {
+          await AddOnLogic.write(c, v, what);
+        } catch (e) {
+          if (e.code !== 'uasrv.invalid_value') throw e;
+          refused.push({ id: AddOnLogic.controlIdOf(c), what, display: display ?? String(v) });
+        }
+      }
     });
+    return refused;
+  },
+
+  /** A control's id (`prefx_reverb_224_mix`), from its path if need be. */
+  controlIdOf(c) {
+    return c.id ?? String(c.path ?? '').split('/').pop();
   },
 
   /** The pedals of a saved board this Paradise has no place for: `[{ n, name, v2 }]`. */
@@ -309,8 +329,8 @@ const AddOnLogic = {
 
   /**
    * Put saved values on a pedal (or the amp, or the cab), as one undo step. Only knobs that differ
-   * are written. Returns `{ written, missing }`: knob names written, and saved knobs this Paradise
-   * lacks or can't take (a Paradise 2 cab on v1).
+   * are written. Returns `{ written, missing, refused }`: knob names written, saved knobs this
+   * Paradise lacks or can't take (a Paradise 2 cab on v1), and values it refused (see runWrites).
    */
   async apply(session, slot, side, key, values, label = 'Pedal Preset') {
     const written = [];
@@ -322,15 +342,12 @@ const AddOnLogic = {
       if (!close(c.real.value, v.real)) changes.push([c, knob, v.real]);
     }
     const thing = side === 'cab' ? 'Cab' : AddOnLogic.thingName(side, key);
-    if (changes.length) {
-      await session.transaction(label, async () => {
-        for (const [c, knob, real] of changes) {
-          await AddOnLogic.write(c, real, side === 'cab' ? AddOnLogic.knobName(knob) : `${thing} ${AddOnLogic.knobName(knob)}`);
-          written.push(knob);
-        }
-      });
-    }
-    return { written, missing };
+    const refused = await AddOnLogic.runWrites(session, label, changes.map(([c, knob, real]) => {
+      written.push(knob);
+      return [c, real, side === 'cab' ? AddOnLogic.knobName(knob) : `${thing} ${AddOnLogic.knobName(knob)}`, values[knob].display];
+    }));
+    const skipped = new Set(refused.map((r) => r.id));
+    return { written: written.filter((k) => !skipped.has(AddOnLogic.controlId(side, key, k))), missing, refused };
   },
 
   /** A cab preset in a few words: "4x12 UK V30 · Room 65 %, Large Warm" (without the cab: "Room 65 %, Large Warm"). */
@@ -388,8 +405,8 @@ const AddOnLogic = {
    */
   async applyCombo(session, slot, combo, label = 'Combo') {
     const { writes, missing, ampLeft, cabLeft } = AddOnLogic.planCombo(slot, combo);
-    await AddOnLogic.runWrites(session, label, writes);
-    return { written: writes.length, missing, ampLeft, cabLeft };
+    const refused = await AddOnLogic.runWrites(session, label, writes);
+    return { written: writes.length - refused.length, missing, refused, ampLeft, cabLeft };
   },
 
   /** What `applyCombo` writes: `{ writes, missing, ampLeft, cabLeft }`. */
@@ -407,7 +424,7 @@ const AddOnLogic = {
           const what = `${combo.ampName ?? titleCase(combo.ampKey)} ${AddOnLogic.knobName(knob)}`;
           if (!c) continue;
           if (!AddOnLogic.accepts(c, v.real)) { missing.push(what); continue; }
-          if (moved || !close(c.real.value, v.real)) writes.push([c, v.real, what]);
+          if (moved || !close(c.real.value, v.real)) writes.push([c, v.real, what, v.display]);
         }
       }
     }
@@ -416,7 +433,7 @@ const AddOnLogic = {
       const c = AddOnLogic.control(slot, knob);
       if (!c) continue;
       if (!AddOnLogic.accepts(c, v.real)) { missing.push(AddOnLogic.knobName(knob)); continue; }
-      if (!close(c.real.value, v.real)) writes.push([c, v.real, AddOnLogic.knobName(knob)]);
+      if (!close(c.real.value, v.real)) writes.push([c, v.real, AddOnLogic.knobName(knob), v.display]);
     }
     return { writes, missing, ampLeft: lacks.amp, cabLeft: lacks.cab };
   },
@@ -528,12 +545,12 @@ const AddOnLogic = {
    * A pedal that changes slot has all its settings written (in case Paradise resets a pedal it puts
    * in a slot); otherwise only settings that differ. A pedal this Paradise doesn't have (a Paradise 2
    * pedal on v1) leaves its slot empty and is listed in `unavailable`; a setting it can't take is
-   * listed in `missing`. Returns `{ written, missing, unavailable }`.
+   * listed in `missing`. Returns `{ written, missing, refused, unavailable }` (refused: see runWrites).
    */
   async applyBoard(session, slot, side, slots, label = 'Pedal Board') {
     const { writes, missing, unavailable } = AddOnLogic.planBoard(slot, side, slots);
-    await AddOnLogic.runWrites(session, label, writes);
-    return { written: writes.length, missing, unavailable };
+    const refused = await AddOnLogic.runWrites(session, label, writes);
+    return { written: writes.length - refused.length, missing, refused, unavailable };
   },
 
   /** What `applyBoard` writes: `{ writes, missing, unavailable }`. */
@@ -560,7 +577,7 @@ const AddOnLogic = {
         const c = AddOnLogic.control(slot, `${side}_${s.pedal}_${knob}`);
         const what = `${AddOnLogic.pedalName(s.pedal)} ${AddOnLogic.knobName(knob)}`;
         if (!c || !AddOnLogic.accepts(c, v.real)) { missing.push(what); continue; }
-        if (moved.has(s.pedal) || !close(c.real.value, v.real)) writes.push([c, v.real, what]);
+        if (moved.has(s.pedal) || !close(c.real.value, v.real)) writes.push([c, v.real, what, v.display]);
       }
     }
     return { writes, missing, unavailable };
@@ -664,7 +681,7 @@ const AddOnLogic = {
    * and cab, the pedals after it, then the rig-wide controls, each as `applyBoard`, `applyCombo`
    * would. What this Paradise lacks is left as it is and reported, as they do; a rig-wide control it
    * doesn't have at all (the gate's position, on v1) is skipped quietly. Returns
-   * `{ written, missing, unavailable: { prefx, postfx }, ampLeft, cabLeft }`.
+   * `{ written, missing, refused, unavailable: { prefx, postfx }, ampLeft, cabLeft }`.
    */
   async applyRig(session, slot, rig, label = 'Everything') {
     const pre = AddOnLogic.planBoard(slot, 'prefx', rig.prefx ?? []);
@@ -677,10 +694,10 @@ const AddOnLogic = {
       if (!c) continue;
       const want = typeof c.real.value === 'boolean' ? Boolean(v.real) : typeof v.real === 'boolean' ? Number(v.real) : v.real;
       if (!AddOnLogic.accepts(c, want)) { missing.push(AddOnLogic.extraName(id)); continue; }
-      if (!same(c.real.value, want)) writes.push([c, want, AddOnLogic.extraName(id)]);
+      if (!same(c.real.value, want)) writes.push([c, want, AddOnLogic.extraName(id), v.display]);
     }
-    await AddOnLogic.runWrites(session, label, writes);
-    return { written: writes.length, missing, unavailable: { prefx: pre.unavailable, postfx: post.unavailable }, ampLeft: combo.ampLeft, cabLeft: combo.cabLeft };
+    const refused = await AddOnLogic.runWrites(session, label, writes);
+    return { written: writes.length - refused.length, missing, refused, unavailable: { prefx: pre.unavailable, postfx: post.unavailable }, ampLeft: combo.ampLeft, cabLeft: combo.cabLeft };
   },
 
   /** "Lion · 4x12 UK V30 · 3 pedals before, 1 after" */
