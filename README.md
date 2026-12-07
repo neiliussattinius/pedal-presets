@@ -78,16 +78,33 @@ loading a preset, with its three choices; the boards saved for the pedals after 
 
 **The amp and the cab**
 
-- Under **Amp and cab**, between the two sides, the amp and the cab each have Save and Presets,
-  and work the way a pedal does.
-- An amp preset keeps that amp's knobs and the amp output. It belongs to the amp: a Lion's presets
-  show while Paradise is on the Lion. To use another amp's presets, choose that amp in Paradise.
-- A cab preset belongs to the cab too, and keeps the room around it: the room amount and, on
-  Paradise 2, the room type. In Paradise the mic comes with the cab choice, so the room is all a
-  cab has to set. Choose another cab in Paradise and you see that cab's presets.
-- **Save combo** at the top of the section keeps the amp and the cab together: which amp, its knobs
-  and output, which cab, and the room. **Combos** lists them; click one to load it, as one undo
-  step. Combos have the same unsaved-changes choices and safety net as boards.
+![The Amp and cab section of Pedal Presets: the combos saved, with the one Paradise is on highlighted, and the Lion's amp presets](docs/amp-and-cab.png)
+
+*Left: the combos, with the one Paradise is on highlighted. Right: the Lion's amp presets.*
+
+The amp and the cab sit under **Amp and cab**, between the pedals before the amp and the pedals
+after it, in the order your sound goes through them. Each has a card with Save and Presets, like a
+pedal's, and the section has Save combo and Combos, like a side's boards.
+
+- **Amp presets.** Choose the amp in Paradise, dial it in, and press **Save** on the amp's card.
+  An amp preset keeps that amp's knobs and the amp output. It belongs to that amp: the Lion's
+  presets show while Paradise is on the Lion, and to use the Ruby's, choose the Ruby in Paradise.
+- **Cab presets.** Choose the cab in Paradise, set the room, and press **Save** on the cab's card.
+  A cab preset keeps the room around that cab: the room amount and, on Paradise 2, the room type.
+  In Paradise the mic comes with the cab (each choice in its list is a cab and a mic), so a cab
+  preset has no mic of its own to set.
+- **Choosing another amp or cab isn't an edit.** Its card just shows that amp's or cab's presets.
+  Only turning the amp's knobs or changing the cab's room counts as changing a preset.
+- **Combos.** When an amp and a cab go together, press **Save combo** at the top of the section.
+  A combo keeps which amp, all its knobs and its output, which cab, and the room. Click one in
+  **Combos** to load the whole pairing as one undo step; ↑ and ↓ step through them while you play.
+  The amp and cab cards still show which of their own presets they're on.
+- Change the amp or the cab after loading a combo and **Handle unsaved combo changes?** lights up,
+  with the same three choices a pedal has: revert to the combo, update it, or save as a new combo.
+  If loading a combo would replace an amp and cab you never saved, they're kept at the top of the
+  list as **Reload previous unsaved combo**.
+- **Which to save.** An amp preset is an amp sound you'd put in front of any cab. A cab preset is a
+  room you like on that cab. A combo is the pairing itself.
 
 **Pedalboards**
 
@@ -98,11 +115,20 @@ loading a preset, with its three choices; the boards saved for the pedals after 
 
 **Paradise 1 and 2**
 
-Presets and boards saved on either version load on the other. Paradise 2 adds pedals Paradise 1
-doesn't have (Fil-Tron, Tone Boost, Gate, Reverse Delay, Shimmer Reverb). A board that uses them
-says "Needs Paradise 2" in the list; loaded on Paradise 1, the rest of the board loads and those
-slots are left empty. The same goes for a combo with one of the amps or cabs only Paradise 2 has:
-loaded on Paradise 1, the rest of it loads and that amp or cab is left as it is.
+Presets, boards and combos saved on either version load on the other. Paradise 2 adds pedals
+Paradise 1 doesn't have (Fil-Tron, Tone Boost, Gate, Reverse Delay, Shimmer Reverb). A board that
+uses them says "Needs Paradise 2" in the list; loaded on Paradise 1, the rest of the board loads and
+those slots are left empty. Paradise 2 also adds four amps, more cabs, and the room type. A combo
+with one of those amps or cabs says so in the list; loaded on Paradise 1, the rest of it loads and
+that amp or cab is left as it is. A cab preset saved on Paradise 2 loads on Paradise 1 without its
+room type.
+
+**Everything at once**
+
+For the whole of Paradise in one go, use Paradise's own presets: they keep everything, including
+the noise gate and the output, which Pedal Presets leaves alone. Paradise 1 and Paradise 2 keep
+their own presets apart, though. A board before the amp, a combo and a board after it get you all
+the rest, on either version.
 
 **Sharing**
 

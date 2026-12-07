@@ -1,7 +1,8 @@
 // For the README's screenshots (tools/make-screenshots.sh): an example rig and library on the
 // SDK's mock engine, and the panel put in one of three states by the page's `?shot=` parameter:
 // presets (a Big Fuzz list open, on "Woolly Wall"), boards (the after-the-amp boards open, on
-// "Surf"), edited (a Gold Overdrive changed after loading "Lead Push", its choices open).
+// "Surf"), edited (a Gold Overdrive changed after loading "Lead Push", its choices open), combos
+// (the Combos list open, on "Plexi Wall"), amp (the Lion's amp presets open, on "Plexi Crunch").
 // Control names and display strings are Paradise's own; the presets are made up.
 (() => {
   const v = (real, display) => ({ real, display });
@@ -74,10 +75,17 @@
     board('postfx', 'Ambient Wash', (s) => { s[1] = { ...s[1], on: true }; });
     board('postfx', 'Dry and Close', (s) => { s[0] = { ...s[0], on: false }; s[2] = { ...s[2], on: false }; });
     [library] = L.addCombo(library, { name: 'Plexi Wall', ...L.captureCombo(slot) });
-    [library] = L.addCombo(library, { name: 'Clean Twin', ...L.captureCombo(slot), ampValues: { ...L.captureCombo(slot).ampValues, volume_1: v(3, '3.0') } });
+    [library] = L.addCombo(library, { name: 'Clean Twin', ...L.captureCombo(slot), ampValues: { ...L.captureCombo(slot).ampValues, volume_1: v(3, '3.0') }, notes: 'Volume 1 low, for the verses' });
+    [library] = L.addCombo(library, {
+      name: 'Ruby Chime', ampSel: 3, ampKey: 'ruby', ampName: 'Ruby', notes: 'Tremolo on, small room',
+      ampValues: { volume: v(2.5, '2.5'), treble: v(6, '6.0'), bass: v(4, '4.0'), cut: v(5, '5.0'), amp_output: v(0, '0.0 dB') },
+      cabValues: { cab_and_mic: v(17, '1x12 Tweed Blu15'), room: v(15, '15 %'), room_type: v(0, 'Small') },
+    });
     saveLibrary();
     if (shot === 'presets') open = 'prefx:3';
     if (shot === 'boards') open = 'board:postfx';
+    if (shot === 'combos') open = 'combo';
+    if (shot === 'amp') open = 'amp:0';
     if (shot === 'edited') {
       const lead = library.presets.find((p) => p.name === 'Lead Push');
       lastLoaded.set(keyFor('prefx', 'gold_overdrive'), lead.id);
