@@ -105,7 +105,7 @@ describe('finding Paradise', () => {
     const { slot } = await connected();
     const { amp, cab } = logic.rig(slot).items;
     expect(amp).toEqual({ side: 'amp', n: 0, on: true, pedal: { key: 'lion', name: 'Lion', what: 'Lion amp' } });
-    expect(cab).toEqual({ side: 'cab', n: 0, on: true, pedal: { key: 'cab', name: '4x12 UK V30', what: 'cab' } });
+    expect(cab).toEqual({ side: 'cab', n: 0, on: true, pedal: { key: 'cab_20', name: '4x12 UK V30', what: '4x12 UK V30' } });
   });
 
   it("prefers the pedal name LUNA displays when it gives one", async () => {
@@ -191,48 +191,126 @@ describe('the amp and the cab', () => {
 
   it('captures and loads the cab: cab and mic, room and room type', async () => {
     const { engine, session, slot } = await connected();
-    const v = logic.capture(slot, 'cab', 'cab');
+    const v = logic.capture(slot, 'cab', 'cab_20');
     expect(v).toEqual({ cab_and_mic: { real: 20, display: '4x12 UK V30' }, room: { real: 40, display: '40 %' }, room_type: { real: 3, display: 'Large Warm' } });
     expect(logic.summary(v)).toBe('Cab 4x12 UK V30 · Room 40 % · Room Type Large Warm');
     expect(logic.cabSummary(v)).toBe('4x12 UK V30 · Room 40 %, Large Warm');
     expect(logic.cabSummary({ cab_and_mic: v.cab_and_mic, room: v.room })).toBe('4x12 UK V30 · Room 40 %');
-    const r = await logic.apply(session, slot, 'cab', 'cab', { cab_and_mic: { real: 40, display: '4x12 UK JB Split' }, room: { real: 10, display: '10 %' }, room_type: { real: 3, display: 'Large Warm' } }, 'Cab Preset: Tight');
+    expect(logic.cabSummary(v, { cab: false })).toBe('Room 40 %, Large Warm');
+    const r = await logic.apply(session, slot, 'cab', 'cab_20', { cab_and_mic: { real: 40, display: '4x12 UK JB Split' }, room: { real: 10, display: '10 %' }, room_type: { real: 3, display: 'Large Warm' } }, 'Cab Preset: Tight');
     await engine.settled();
     expect(r).toEqual({ written: ['cab_and_mic', 'room'], missing: [] });
     expect(engine.value(`${slot.path}/controls/cab_and_mic`, 'real_value')).toBe(40);
   });
 
-  it('on Paradise 1, leaves a Paradise 2 cab out, loads the room, and says which cab', async () => {
+  it('reads a cab preset saved on Paradise 2 as matching on v1, which has no Room Type', async () => {
     const { engine, session, slot } = await connected({ v1: true });
-    await luna_settle(slot);
-    const p = { side: 'cab', pedal: 'cab', name: 'Big Split', values: { cab_and_mic: { real: 39, display: '4x12 UK JB Split' }, room: { real: 70, display: '70 %' }, room_type: { real: 1, display: 'Small' } } };
-    expect(logic.cabUnavailable(slot, p)).toEqual({ name: '4x12 UK JB Split', v2: true });
-    expect(logic.cabUnavailable(slot, { ...p, values: { ...p.values, cab_and_mic: { real: 20, display: '4x12 UK V30' } } })).toBeNull();
-    const r = await logic.apply(session, slot, 'cab', 'cab', p.values);
+    const saved = { cab_and_mic: { real: 20, display: '4x12 UK V30' }, room: { real: 70, display: '70 %' }, room_type: { real: 1, display: 'Small' } };
+    const r = await logic.apply(session, slot, 'cab', 'cab_20', saved);
     await engine.settled();
-    expect(r).toEqual({ written: ['room'], missing: ['cab_and_mic', 'room_type'] });
-    expect(engine.value(`${slot.path}/controls/cab_and_mic`, 'real_value')).toBe(20);
+    await luna_settle(slot);
+    expect(r).toEqual({ written: ['room'], missing: ['room_type'] });
+    expect(logic.sameValues(logic.capture(slot, 'cab', 'cab_20'), saved)).toBe(true);
+    expect(logic.sameValues({}, saved)).toBe(false);
   });
 
   it('keeps amp and cab presets apart from pedal presets, by model, through storage and sharing', () => {
     const lion = { bass: { real: 5, display: '5' }, amp_output: { real: 0, display: '0.0 dB' } };
     const cab = { cab_and_mic: { real: 20, display: '4x12 UK V30' }, room: { real: 40, display: '40 %' } };
+    const otherCab = { cab_and_mic: { real: 3, display: '4x10 S-Verb' }, room: { real: 40, display: '40 %' } };
     let lib = logic.emptyLibrary();
     let a; let b; let c;
     [lib, a] = logic.addPreset(lib, { pedal: 'lion', side: 'amp', name: '', values: lion, amp: 'Lion' });
     [lib, b] = logic.addPreset(lib, { pedal: 'lion', side: 'amp', name: '', values: lion, amp: 'Lion' });
-    [lib, c] = logic.addPreset(lib, { pedal: 'cab', side: 'cab', name: '', values: cab, amp: 'Lion' });
+    [lib, c] = logic.addPreset(lib, { pedal: 'cab_20', side: 'cab', name: '', values: cab, amp: 'Lion' });
+    [lib] = logic.addPreset(lib, { pedal: 'cab_3', side: 'cab', name: 'Same room', values: otherCab });
     [lib] = logic.addPreset(lib, { pedal: 'big_fuzz', side: 'prefx', name: 'Wall', values: { sustain: { real: 1, display: '1' } } });
-    expect([a.name, b.name, c.name]).toEqual(['Lion amp', 'Lion amp 2', 'Cab']);
+    expect([a.name, b.name, c.name]).toEqual(['Lion amp', 'Lion amp 2', '4x12 UK V30']);
     expect(logic.presetsFor(lib, 'lion', 'amp').map((p) => p.id)).toEqual([a.id, b.id]);
     expect(logic.presetsFor(lib, 'lion', 'prefx')).toEqual([]);
-    expect(logic.presetsFor(lib, 'cab', 'cab').map((p) => p.id)).toEqual([c.id]);
+    // Each cab has its own presets: another cab with the same room is another cab, not an edit.
+    expect(logic.presetsFor(lib, 'cab_20', 'cab').map((p) => p.id)).toEqual([c.id]);
+    expect(logic.matching(lib, 'cab_3', otherCab, 'cab')?.name).toBe('Same room');
     expect(logic.matching(lib, 'lion', { ...lion }, 'amp')?.id).toBe(a.id);
     expect(logic.parseLibrary(JSON.stringify(lib))).toEqual(lib);
     const { presets } = logic.readShared(logic.shareText([a, c]));
-    expect(presets.map((p) => [p.side, p.pedal])).toEqual([['amp', 'lion'], ['cab', 'cab']]);
+    expect(presets.map((p) => [p.side, p.pedal])).toEqual([['amp', 'lion'], ['cab', 'cab_20']]);
     const [, added, skipped] = logic.importPresets(lib, presets);
     expect([added, skipped]).toEqual([0, 2]);
+  });
+
+  it("files a cab preset from the first 0.1.18 under its own cab", () => {
+    const old = { id: 'p1', pedal: 'cab', side: 'cab', name: 'Big room', values: { cab_and_mic: { real: 20, display: '4x12 UK V30' }, room: { real: 65, display: '65 %' } } };
+    const lib = logic.parseLibrary(JSON.stringify({ version: 1, presets: [old], boards: [] }));
+    expect(lib.presets[0].pedal).toBe('cab_20');
+    expect(lib.combos).toEqual([]);
+  });
+});
+
+describe('combos: the amp and cab together', () => {
+  it('captures the amp model, its knobs and output, the cab and room, and recognises it', async () => {
+    const { slot } = await connected();
+    const now = logic.captureCombo(slot);
+    expect(now.ampSel).toBe(2);
+    expect(now.ampKey).toBe('lion');
+    expect(Object.keys(now.ampValues).sort()).toEqual(['amp_output', 'bass', 'middle', 'treble', 'volume_1']);
+    expect(Object.keys(now.cabValues).sort()).toEqual(['cab_and_mic', 'room', 'room_type']);
+    const [lib, c] = logic.addCombo(logic.emptyLibrary(), { name: '', ...now });
+    expect(c.name).toBe('Lion · 4x12 UK V30');
+    expect(logic.matchingCombo(lib, now)?.id).toBe(c.id);
+    expect(logic.matchingCombo(lib, { ...now, ampSel: 3 })).toBeUndefined();
+    expect(logic.matchingCombo(lib, { ...now, cabValues: { ...now.cabValues, room: { real: 41 } } })).toBeUndefined();
+  });
+
+  it('loads a combo: amp model, all its knobs, the cab and room, as one undo step', async () => {
+    const { engine, session, slot } = await connected();
+    const combo = {
+      name: 'Ruby Twin', ampSel: 3, ampKey: 'ruby', ampName: 'Ruby',
+      ampValues: { bass: { real: 3, display: '3' }, amp_output: { real: 2, display: '2.0 dB' } },
+      cabValues: { cab_and_mic: { real: 32, display: '2x12 Twin Classic' }, room: { real: 20, display: '20 %' }, room_type: { real: 3, display: 'Large Warm' } },
+    };
+    const r = await logic.applyCombo(session, slot, combo, 'Combo: Ruby Twin');
+    await engine.settled();
+    const v = (id) => engine.value(`${slot.path}/controls/${id}`, 'real_value');
+    expect([v('amp'), v('ruby_bass'), v('amp_output'), v('cab_and_mic'), v('room'), v('room_type')]).toEqual([3, 3, 2, 32, 20, 3]);
+    expect(r).toMatchObject({ missing: [], ampLeft: null, cabLeft: null });
+    expect(engine.transactions).toEqual(['begin', 'commit']);
+  });
+
+  it('on Paradise 1, leaves out a Paradise 2 amp and cab and loads the rest', async () => {
+    const { engine, session, slot } = await connected({ v1: true });
+    engine.setValue(`${slot.path}/controls/amp`, 'discrete', true);
+    engine.setValue(`${slot.path}/controls/amp`, 'real_values', [0, 1, 2, 3, 4, 5]);
+    await engine.settled();
+    await luna_settle(slot);
+    const combo = {
+      name: 'Beast Wall', ampSel: 9, ampKey: 'beast', ampName: "Beast '83",
+      ampValues: { presence: { real: 3.2, display: '3.2' } },
+      cabValues: { cab_and_mic: { real: 40, display: '4x12 UK JB Split' }, room: { real: 55, display: '55 %' }, room_type: { real: 2, display: 'Medium' } },
+    };
+    expect(logic.comboUnavailable(slot, combo)).toEqual({ amp: { name: "Beast '83", v2: true }, cab: { name: '4x12 UK JB Split', v2: true } });
+    const r = await logic.applyCombo(session, slot, combo);
+    await engine.settled();
+    const v = (id) => engine.value(`${slot.path}/controls/${id}`, 'real_value');
+    expect([v('amp'), v('cab_and_mic'), v('room')]).toEqual([2, 20, 55]);
+    expect(r.missing).toEqual([]);
+    expect([r.ampLeft?.name, r.cabLeft?.name]).toEqual(["Beast '83", '4x12 UK JB Split']);
+  });
+
+  it('keeps combos through storage, renames, updates, shares and imports them', async () => {
+    const { slot } = await connected();
+    let [lib, c] = logic.addCombo(logic.emptyLibrary(), { name: 'Crunch', notes: 'Bridge pickup', ...logic.captureCombo(slot) });
+    expect(logic.parseLibrary(JSON.stringify(lib))).toEqual(lib);
+    lib = logic.renameCombo(lib, c.id, 'Big Crunch');
+    lib = logic.updateCombo(lib, c.id, { ...logic.captureCombo(slot), ampName: 'Lion (updated)' });
+    expect(lib.combos[0]).toMatchObject({ name: 'Big Crunch', ampName: 'Lion (updated)', notes: 'Bridge pickup' });
+    const text = logic.shareText([], [], lib.combos);
+    expect(text.split('\n')[0]).toContain('1 combo');
+    const { combos } = logic.readShared(text);
+    expect(logic.importCombos(lib, combos).slice(1)).toEqual([0, 1]);
+    const [lib2, added] = logic.importCombos(logic.emptyLibrary(), combos);
+    expect([added, lib2.combos[0].name, lib2.combos[0].notes]).toEqual([1, 'Big Crunch', 'Bridge pickup']);
+    expect(logic.deletePreset(lib, c.id).combos).toEqual([]);
   });
 });
 

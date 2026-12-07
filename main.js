@@ -1,7 +1,7 @@
 // Pedal Presets: the panel. Follows the selected track, finds Paradise Guitar Studio on it,
 // mirrors its rig (pedals before the amp, the amp and cab, pedals after it) and lets each pedal,
 // the amp and the cab save, show, step through and recall their presets, and each side save and
-// recall a whole board.
+// recall a whole board, and the amp and cab section save and recall a whole combo.
 // The library lives in this page's localStorage, which LUNA keeps across launches for as long
 // as the Add On id stays the same.
 
@@ -44,10 +44,12 @@ function updateCount() {
   const parts = [];
   if (library.presets.length) parts.push(plural(library.presets.length, 'preset'));
   if (library.boards.length) parts.push(plural(library.boards.length, 'board'));
+  if (library.combos.length) parts.push(plural(library.combos.length, 'combo'));
   $('count').textContent = parts.length ? `${parts.join(', ')} saved` : '';
 }
 
-// What the panel shows, kept across re-renders. A pedal's id is "prefx:1"; a side's boards are "board:prefx".
+// What the panel shows, kept across re-renders. A pedal's id is "prefx:1"; a side's boards are
+// "board:prefx"; the amp and cab are "amp:0" and "cab:0", and their combos "combo".
 let open = null; // the list that is open
 let saving = null; // the save box that is showing
 let details = null; // preset or board id whose details are showing
@@ -56,7 +58,7 @@ let confirmDelete = null; // id asking "delete?"
 let editingNotes = null; // id whose notes are being edited
 let handling = null; // id whose "Handle unsaved changes" choices are showing
 const slotPedals = new Map(); // "<slot path>|prefx:1" -> the pedal last seen in that slot
-// Keyed by keyFor(side, pedal) for a pedal and boardKey(side) for a side:
+// Keyed by keyFor(side, pedal) for a pedal (or the amp, or the cab), boardKey(side) for a side, and comboKey() for the combos:
 const lastLoaded = new Map(); // -> id of the preset or board last loaded or saved there
 const unsaved = new Map(); // -> { data, line }: settings a load replaced that weren't saved anywhere
 const baseline = new Map(); // pedal key -> its settings when the panel first saw it, or last loaded or saved it
@@ -66,8 +68,10 @@ const keyFor = (side, pedal) => `${slot?.path}|${side}|${pedal}`;
 // The undo step's name in LUNA's Edit menu: "Pedal Preset: Woolly Wall", "Amp Preset: Crunch".
 const undoWord = (side) => ({ amp: 'Amp Preset', cab: 'Cab Preset' }[side] ?? 'Pedal Preset');
 const boardKey = (side) => `${slot?.path}|board|${side}`;
+const comboKey = () => `${slot?.path}|combo`;
 const sameValues = (a, b) => L.sameValues(a, b) && L.sameValues(b, a);
 const sameBoard = (a, b) => L.sameBoard(a, b) && L.sameBoard(b, a);
+const sameCombo = (a, b) => L.sameCombo(a, b) && L.sameCombo(b, a);
 
 // "a", "a and b", "a, b and c" (or "a or b" with word 'or')
 function listWords(items, word = 'and') {
@@ -101,6 +105,10 @@ function pedalUnsaved(side, pedal) {
 function boardUnsaved(side) {
   const u = unsaved.get(boardKey(side));
   return u && !L.matchingBoard(library, side, u.data) ? u : null;
+}
+function comboUnsaved() {
+  const u = unsaved.get(comboKey());
+  return u && !L.matchingCombo(library, u.data) ? u : null;
 }
 
 // ---- rendering, never while a field is being typed in or the mouse is down on a button ----
@@ -153,11 +161,7 @@ function render() {
   for (const side of L.SIDES) {
     root.append(...sideSection(side, rig));
     for (const s of rig.sides[side]) root.append(slotCard(s, rig));
-    if (side === 'prefx') {
-      const head = el('div', 'sidehead');
-      head.append(el('h3', null, 'Amp and cab'));
-      root.append(head, slotCard(rig.items.amp, rig), slotCard(rig.items.cab, rig));
-    }
+    if (side === 'prefx') root.append(...comboSection(rig), slotCard(rig.items.amp, rig), slotCard(rig.items.cab, rig));
   }
   const focus = root.querySelector('[data-autofocus]');
   if (focus) { focus.focus(); focus.select?.(); }
@@ -178,15 +182,18 @@ function forgetSwappedPedals(rig) {
       slotPedals.set(where, now);
     }
   }
-  // The same for the amp: another model chosen in Paradise.
-  const where = `${slot.path}|amp`;
-  const now = rig.amp.key ?? null;
-  const before = slotPedals.has(where) ? slotPedals.get(where) : now;
-  if (before !== now) {
-    for (const key of [before, now]) if (key) { lastLoaded.delete(keyFor('amp', key)); baseline.delete(keyFor('amp', key)); }
-    if (saving === 'amp:0') saving = null;
+  // The same for the amp and the cab: another model or another cab chosen in Paradise is
+  // another thing with its own presets, not a change to the one before.
+  for (const part of ['amp', 'cab']) {
+    const where = `${slot.path}|${part}`;
+    const now = rig.items[part].pedal.key ?? null;
+    const before = slotPedals.has(where) ? slotPedals.get(where) : now;
+    if (before !== now) {
+      for (const key of [before, now]) if (key) { lastLoaded.delete(keyFor(part, key)); baseline.delete(keyFor(part, key)); }
+      if (saving === `${part}:0`) saving = null;
+    }
+    slotPedals.set(where, now);
   }
-  slotPedals.set(where, now);
 }
 
 function renderHeader() {
@@ -384,6 +391,131 @@ function boardSaveBox(side, rig, match) {
   });
 }
 
+// ---- the amp and cab section's combos ----
+
+// A combo saved or updated: the amp's and the cab's settings count as saved, so their Save stops asking.
+function savedCombo() {
+  const items = L.rig(slot).items;
+  for (const part of ['amp', 'cab']) if (items[part].pedal.key) baseline.set(keyFor(part, items[part].pedal.key), L.capture(slot, part, items[part].pedal.key));
+}
+
+function comboSection(rig) {
+  const id = 'combo';
+  const current = L.captureCombo(slot);
+  const combos = L.combosFor(library);
+  const match = L.matchingCombo(library, current);
+  const loaded = library.combos.find((c) => c.id === lastLoaded.get(comboKey()));
+  const u = comboUnsaved();
+  const onUnsaved = !match && u && sameCombo(current, u.data);
+  const edited = Boolean(loaded && !match && !onUnsaved);
+
+  const head = el('div', 'sidehead');
+  const t = el('div', 'stitle');
+  t.append(el('h3', null, 'Amp and cab'));
+  const st = el('div', 'bstate');
+  if (match) st.append('Combo: ', el('span', 'on', match.name));
+  else if (edited) st.textContent = `Combo edited from "${loaded.name}"`;
+  else if (onUnsaved) st.textContent = 'Unsaved combo';
+  else if (combos.length) st.textContent = 'Not on a saved combo';
+  if (st.childNodes.length) t.append(st);
+  if (!edited && handling === id) handling = null;
+  if (edited) t.append(changesButton(id, `the combo "${loaded.name}"`, 'Handle unsaved combo changes?'));
+  head.append(t);
+  head.append(button(`Combos${combos.length ? ` (${combos.length})` : ''}`, () => toggleList(id), open === id ? 'open' : ''));
+  if (!edited) head.append(saveOpener('Save combo', id));
+  const parts = [head];
+  if ((edited && handling === id) || saving === id || open === id) {
+    const card = el('div', 'slot boardcard');
+    if (edited && handling === id) {
+      card.append(editedBar(loaded.name, {
+        revert: () => loadCombo(loaded, `Combo: revert to ${loaded.name}`, loaded.id, loaded.name, `What you had before reverting to "${loaded.name}"`),
+        update: () => {
+          library = L.updateCombo(library, loaded.id, L.captureCombo(slot));
+          savedCombo();
+          saveLibrary();
+          say(`Updated "${loaded.name}" with this amp and cab.`);
+          render();
+        },
+        saveLabel: 'Save as new combo',
+        id,
+      }));
+    }
+    if (saving === id) card.append(comboSaveBox(match));
+    if (open === id) card.append(comboPanel(combos, match, current, u));
+    parts.push(card);
+  }
+  return parts;
+}
+
+function comboPanel(combos, match, current, u) {
+  const panel = el('div', 'panel');
+  const ul = el('ul', 'list');
+  if (u) {
+    ul.append(unsavedItem('Reload previous unsaved combo', u, !match && sameCombo(current, u.data),
+      () => loadCombo(u.data, 'Combo: unsaved combo', null, 'your unsaved combo', 'What you had before switching back'),
+      () => { unsaved.delete(comboKey()); render(); }));
+  }
+  for (const c of combos) {
+    const li = el('li', match?.id === c.id ? 'current' : '');
+    const item = el('div', 'item');
+    item.title = c.notes ? c.notes : 'Load this combo';
+    const text = el('div', 'itext');
+    text.append(el('div', 'iname', c.name), el('div', 'nline', L.comboSummary(c)));
+    const lacks = L.comboUnavailable(slot, c);
+    const gone = [lacks.amp, lacks.cab].filter(Boolean);
+    if (gone.length) {
+      text.append(el('div', 'nline lacks', gone.every((g) => g.v2)
+        ? `Needs Paradise 2 for the ${listWords(gone.map((g) => g.name))}`
+        : `This Paradise has no ${listWords(gone.map((g) => g.name), 'or')}`));
+    }
+    const line = L.notesLine(c);
+    if (line) text.append(el('div', 'nline', line));
+    item.append(text);
+    item.append(deleteButton(c, 'combo'));
+    item.append(button('i', () => { details = details === c.id ? null : c.id; renaming = null; confirmDelete = null; editingNotes = null; render(); }, 'info'));
+    item.onclick = () => loadCombo(c, `Combo: ${c.name}`, c.id, c.name);
+    li.append(item);
+    if (confirmDelete === c.id) li.append(deleteConfirm(c, 'combo'));
+    else if (details === c.id) li.append(comboDetails(c));
+    ul.append(li);
+  }
+  if (ul.childNodes.length) panel.append(ul);
+  if (!combos.length && !u) {
+    panel.append(el('div', 'empty-list', 'No combos saved yet. Save combo keeps the amp and the cab together: which amp, its knobs and output, which cab, and the room.'));
+  } else {
+    const bar = el('div', 'bar');
+    bar.append(el('span', 'hint', 'Click a combo to load it (one undo step). ↑ ↓ step through them.'));
+    panel.append(bar);
+  }
+  return panel;
+}
+
+function comboDetails(c) {
+  const d = el('div', 'details');
+  if (c.notes && editingNotes !== c.id) d.append(el('div', 'notes', c.notes));
+  const amp = L.summary(c.ampValues);
+  d.append(el('div', 'knobs', `${c.ampName ?? 'Amp'}${amp ? `: ${amp}` : ''}`));
+  const cab = L.cabSummary(c.cabValues);
+  if (cab) d.append(el('div', 'knobs', cab));
+  d.append(itemControls(c, L.renameCombo, () => L.shareText([], [], [c])));
+  return d;
+}
+
+function comboSaveBox(match) {
+  return saveForm({
+    hint: match ? `This amp and cab are already saved as "${match.name}".` : null,
+    placeholder: 'Name this combo',
+    save: (name, notes) => {
+      let c;
+      [library, c] = L.addCombo(library, { name, notes, plugin: slot.pluginId.value, ...L.captureCombo(slot) });
+      saveLibrary();
+      savedCombo();
+      lastLoaded.set(comboKey(), c.id);
+      say(`Saved the combo "${c.name}".`);
+    },
+  });
+}
+
 // ---- a pedal ----
 
 function slotCard(s, rig) {
@@ -461,10 +593,8 @@ function pedalPanel(s, list, match, current, u) {
     item.title = p.notes ? p.notes : 'Load these settings';
     const text = el('div', 'itext');
     text.append(el('div', 'iname', p.name));
-    // A cab preset's name may not say which cab, so the list says it.
-    if (side === 'cab') text.append(el('div', 'nline', L.cabSummary(p.values)));
-    const lacks = L.cabUnavailable(slot, p);
-    if (lacks) text.append(el('div', 'nline lacks', lacks.v2 ? `Needs Paradise 2 for the ${lacks.name} cab` : `This Paradise has no ${lacks.name} cab`));
+    // A cab preset is the room around that cab, so the list says what room.
+    if (side === 'cab') text.append(el('div', 'nline', L.cabSummary(p.values, { cab: false })));
     const line = L.notesLine(p);
     if (line) text.append(el('div', 'nline', line));
     item.append(text);
@@ -634,12 +764,9 @@ async function loadPedal(s, values, label, presetId, name, keptLine = `What you 
     const r = await L.apply(session, slot, s.side, s.pedal.key, values, label);
     baseline.set(k, { ...current, ...values });
     if (presetId) lastLoaded.set(k, presetId); else lastLoaded.delete(k);
-    const notes = [];
-    // A Paradise 2 cab on v1: say which cab, not "no Cab control".
-    if (r.missing.includes('cab_and_mic')) notes.push(`This Paradise has no ${values.cab_and_mic?.display ?? 'such'} cab, so the cab was left as it is.`);
-    const others = r.missing.filter((k2) => k2 !== 'cab_and_mic');
-    if (others.length) notes.push(`This Paradise has no ${others.map(L.knobName).join(', ')} control there, so that part was skipped.`);
-    say(notes.length ? `Loaded "${name}". ${notes.join(' ')}` : '');
+    // Room Type is Paradise 2's alone; a cab preset saved there loads its room on v1 without a word.
+    const others = r.missing.filter((k2) => k2 !== 'room_type');
+    say(others.length ? `Loaded "${name}". This Paradise has no ${others.map(L.knobName).join(', ')} control there, so that part was skipped.` : '');
   } catch (e) {
     say(`Couldn't load "${name}": ${e.message}`);
   } finally {
@@ -680,6 +807,36 @@ async function loadBoard(side, slots, label, boardId, name, keptLine = `What you
   }
 }
 
+// Load the amp and cab section (a combo, a revert, or the unsaved combo), as one undo step.
+async function loadCombo(combo, label, comboId, name, keptLine = `What you had before loading "${name}"`) {
+  if (busy) return;
+  busy = true;
+  const ck = comboKey();
+  try {
+    const current = L.captureCombo(slot);
+    keepIfUnsaved(ck, current, Boolean(L.matchingCombo(library, current)), keptLine, sameCombo);
+    const r = await L.applyCombo(session, slot, combo, label);
+    // The amp and the cab were just set by the combo, not by their own presets.
+    for (const key of [...lastLoaded.keys()]) if (key.startsWith(`${slot.path}|amp|`) || key.startsWith(`${slot.path}|cab|`)) lastLoaded.delete(key);
+    savedCombo();
+    const whole = !r.ampLeft && !r.cabLeft;
+    if (comboId && whole) lastLoaded.set(ck, comboId); else lastLoaded.delete(ck);
+    const notes = [];
+    const gone = [r.ampLeft, r.cabLeft].filter(Boolean);
+    if (gone.length) {
+      const v2 = gone.every((g) => g.v2) ? ` (${gone.length > 1 ? 'they are' : "it's"} Paradise 2's)` : '';
+      notes.push(`This Paradise has no ${listWords(gone.map((g) => g.name), 'or')}${v2}, so ${gone.length > 1 ? 'those were' : 'that was'} left as ${gone.length > 1 ? 'they are' : 'it is'}.`);
+    }
+    if (r.missing.length) notes.push(`It couldn't set ${shortList(r.missing)}, so ${r.missing.length > 1 ? 'those were' : 'that was'} skipped.`);
+    say(notes.length ? `Loaded "${name}" in part. ${notes.join(' ')}` : '');
+  } catch (e) {
+    say(`Couldn't load "${name}": ${e.message}`);
+  } finally {
+    busy = false;
+    scheduleRender();
+  }
+}
+
 // The pedal, amp or cab a card id ("prefx:3", "amp:0", "cab:0") stands for.
 function itemFor(rig, id) {
   const [side, n] = id.split(':');
@@ -688,7 +845,7 @@ function itemFor(rig, id) {
 }
 
 function openSlot() {
-  if (!open || open.startsWith('board:') || !slot || !L.hasPedalControls(slot)) return null;
+  if (!open || open.startsWith('board:') || open === 'combo' || !slot || !L.hasPedalControls(slot)) return null;
   const s = itemFor(L.rig(slot), open);
   return s?.pedal?.key ? s : null;
 }
@@ -696,6 +853,15 @@ function openSlot() {
 // What the up and down arrows step through in the open list: the unsaved entry (if any), then the saved ones.
 function stepItems() {
   if (!open || !slot || !L.hasPedalControls(slot)) return null;
+  if (open === 'combo') {
+    const current = L.captureCombo(slot);
+    const match = L.matchingCombo(library, current);
+    const u = comboUnsaved();
+    const items = [];
+    if (u) items.push({ cur: !match && sameCombo(current, u.data), last: false, load: () => loadCombo(u.data, 'Combo: unsaved combo', null, 'your unsaved combo', 'What you had before switching back') });
+    for (const c of L.combosFor(library)) items.push({ cur: match?.id === c.id, last: lastLoaded.get(comboKey()) === c.id, load: () => loadCombo(c, `Combo: ${c.name}`, c.id, c.name) });
+    return items;
+  }
   if (open.startsWith('board:')) {
     const side = open.slice(6);
     const current = L.captureBoard(slot, side);
@@ -761,13 +927,14 @@ function copyText(text, what) {
 function addShared(text) {
   const r = L.readShared(text);
   if (r.error) { say(r.error); return; }
-  let addedP; let skippedP; let addedB; let skippedB;
+  let addedP; let skippedP; let addedB; let skippedB; let addedC; let skippedC;
   [library, addedP, skippedP] = L.importPresets(library, r.presets);
   [library, addedB, skippedB] = L.importBoards(library, r.boards);
+  [library, addedC, skippedC] = L.importCombos(library, r.combos);
   saveLibrary();
-  const added = [addedP && plural(addedP, 'preset'), addedB && plural(addedB, 'board')].filter(Boolean);
-  const parts = [added.length ? `Added ${added.join(' and ')}.` : 'Nothing new to add.'];
-  if (skippedP + skippedB) parts.push(`${skippedP + skippedB} you already had.`);
+  const added = [addedP && plural(addedP, 'preset'), addedB && plural(addedB, 'board'), addedC && plural(addedC, 'combo')].filter(Boolean);
+  const parts = [added.length ? `Added ${listWords(added)}.` : 'Nothing new to add.'];
+  if (skippedP + skippedB + skippedC) parts.push(`${skippedP + skippedB + skippedC} you already had.`);
   say(parts.join(' '));
   render();
 }
@@ -783,6 +950,8 @@ function shareGroups() {
     const boards = L.boardsFor(library, side);
     if (boards.length) groups.push({ title: `Boards ${L.SIDE_NAMES[side]}`, items: boards });
   }
+  const combos = L.combosFor(library);
+  if (combos.length) groups.push({ title: 'Combos', items: combos });
   // Then presets: the amps', the cab's, then each pedal's.
   const byThing = new Map();
   for (const p of library.presets) {
@@ -793,7 +962,8 @@ function shareGroups() {
   const order = { amp: 0, cab: 1, pedal: 2 };
   const titled = [...byThing.entries()].map(([k, items]) => {
     const [section, key] = k.split('|');
-    const title = section === 'amp' ? L.thingName('amp', key, items.find((p) => p.amp)?.amp) : section === 'cab' ? 'Cab' : L.pedalName(key);
+    const title = section === 'amp' ? L.thingName('amp', key, items.find((p) => p.amp)?.amp)
+      : section === 'cab' ? `${items.find((p) => p.values?.cab_and_mic)?.values.cab_and_mic.display ?? 'Cab'} cab` : L.pedalName(key);
     return { section, title, items: items.sort(byName) };
   }).sort((a, b) => order[a.section] - order[b.section] || a.title.localeCompare(b.title));
   for (const g of titled) groups.push({ title: g.title, items: g.items });
@@ -804,7 +974,8 @@ function shareGroups() {
 function shareWhat() {
   const p = library.presets.filter((x) => shareSel.has(x.id)).length;
   const b = library.boards.filter((x) => shareSel.has(x.id)).length;
-  return listWords([p && plural(p, 'preset'), b && plural(b, 'board')].filter(Boolean));
+  const c = library.combos.filter((x) => shareSel.has(x.id)).length;
+  return listWords([p && plural(p, 'preset'), b && plural(b, 'board'), c && plural(c, 'combo')].filter(Boolean));
 }
 
 function checkRow(label, checked, onToggle, cls) {
@@ -820,12 +991,12 @@ function checkRow(label, checked, onToggle, cls) {
 function renderShareList() {
   const root = $('shareChoose');
   const scrolled = root.querySelector('.sharelist')?.scrollTop ?? 0;
-  const ids = new Set([...library.presets, ...library.boards].map((x) => x.id));
+  const ids = new Set([...library.presets, ...library.boards, ...library.combos].map((x) => x.id));
   for (const id of [...shareSel]) if (!ids.has(id)) shareSel.delete(id);
   root.replaceChildren();
   const groups = shareGroups();
   if (!groups.length) {
-    root.append(el('div', 'hint', 'Nothing saved yet. Presets and boards you save can be shared from here.'));
+    root.append(el('div', 'hint', 'Nothing saved yet. Presets, boards and combos you save can be shared from here.'));
     return;
   }
   root.append(el('div', 'hint', 'Tick what to share, then copy it as text to paste into an email or a message.'));
@@ -854,11 +1025,12 @@ function renderShareList() {
   const copy = button(count ? `Copy ${shareWhat()} as text` : 'Copy as text', () => {
     const presets = library.presets.filter((p) => shareSel.has(p.id));
     const boards = library.boards.filter((b) => shareSel.has(b.id));
-    if (presets.length || boards.length) copyText(L.shareText(presets, boards), shareWhat());
+    const combos = library.combos.filter((c) => shareSel.has(c.id));
+    if (presets.length || boards.length || combos.length) copyText(L.shareText(presets, boards, combos), shareWhat());
   }, 'primary');
   copy.disabled = !count;
   const everything = count === ids.size;
-  const kinds = listWords([library.presets.length && 'presets', library.boards.length && 'boards'].filter(Boolean));
+  const kinds = listWords([library.presets.length && 'presets', library.boards.length && 'boards', library.combos.length && 'combos'].filter(Boolean));
   bar.append(copy, button(everything ? 'Select none' : `Select all ${kinds}`, () => {
     if (everything) shareSel.clear(); else for (const id of ids) shareSel.add(id);
     renderShareList();

@@ -7,8 +7,9 @@ Guitar Studio.
 
 Paradise saves presets for the whole plugin. Pedal Presets saves them for one pedal at a time: dial
 in a Big Fuzz you love, save it, and bring it back on any track, whatever amp and other pedals are
-around it. The amp and the cab get presets of their own too. It can also save a whole pedalboard,
-one for the pedals before the amp and one for the pedals after it.
+around it. The amp and the cab get presets of their own too, and can be saved together as a combo.
+It can also save a whole pedalboard, one for the pedals before the amp and one for the pedals
+after it.
 
 ![Pedal Presets in its own window beside Paradise Guitar Studio 2 in LUNA](docs/paradisePedalPresets.png)
 
@@ -81,8 +82,12 @@ loading a preset, with its three choices; the boards saved for the pedals after 
   and work the way a pedal does.
 - An amp preset keeps that amp's knobs and the amp output. It belongs to the amp: a Lion's presets
   show while Paradise is on the Lion. To use another amp's presets, choose that amp in Paradise.
-- A cab preset keeps the cab and mic, the room, and on Paradise 2 the room type. Cab presets aren't
-  tied to an amp, so any of them loads with any amp.
+- A cab preset belongs to the cab too, and keeps the room around it: the room amount and, on
+  Paradise 2, the room type. In Paradise the mic comes with the cab choice, so the room is all a
+  cab has to set. Choose another cab in Paradise and you see that cab's presets.
+- **Save combo** at the top of the section keeps the amp and the cab together: which amp, its knobs
+  and output, which cab, and the room. **Combos** lists them; click one to load it, as one undo
+  step. Combos have the same unsaved-changes choices and safety net as boards.
 
 **Pedalboards**
 
@@ -96,14 +101,14 @@ loading a preset, with its three choices; the boards saved for the pedals after 
 Presets and boards saved on either version load on the other. Paradise 2 adds pedals Paradise 1
 doesn't have (Fil-Tron, Tone Boost, Gate, Reverse Delay, Shimmer Reverb). A board that uses them
 says "Needs Paradise 2" in the list; loaded on Paradise 1, the rest of the board loads and those
-slots are left empty. The same goes for the cabs only Paradise 2 has: a cab preset with one of them
-sets the room on Paradise 1 and leaves the cab as it is.
+slots are left empty. The same goes for a combo with one of the amps or cabs only Paradise 2 has:
+loaded on Paradise 1, the rest of it loads and that amp or cab is left as it is.
 
 **Sharing**
 
-Open **Sharing** at the bottom of the panel, tick the presets and boards you want to share, and
-copy them as text to paste into an email or a message. To add presets someone sent you, paste
-their text into the box and press **Add what's pasted**.
+Open **Sharing** at the bottom of the panel, tick the presets, boards and combos you want to
+share, and copy them as text to paste into an email or a message. To add presets someone sent you,
+paste their text into the box and press **Add what's pasted**.
 
 **Where your presets are kept**
 

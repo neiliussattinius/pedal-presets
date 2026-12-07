@@ -3,9 +3,9 @@
     "id": "com.neilsattin.pedal_presets",
     "title": "Pedal Presets",
     "name": "Pedal Presets",
-    "version": "0.1.18",
+    "version": "0.1.19",
     "manufacturer": "Neil Sattin",
-    "description": "Save and recall settings for each pedal, the amp and the cab in UAD Paradise Guitar Studio, and whole pedalboards before and after the amp. Works with Paradise v1 and v2.",
+    "description": "Save and recall settings for each pedal, the amp and the cab in UAD Paradise Guitar Studio, whole pedalboards before and after the amp, and amp and cab combos. Works with Paradise v1 and v2.",
     "categories": [
         "Workflow"
     ],

@@ -32,8 +32,8 @@
     preset('drip_spring_65_reverb', 'postfx', 'Surf Drip', KNOBS.drip_spring_65_reverb),
     preset('lion', 'amp', 'Plexi Crunch', { ...LION, amp_output: v(-2, '-2.0 dB') }, 'Volume 1 up, bridge pickup'),
     preset('lion', 'amp', 'Edge Clean', { ...LION, volume_1: v(3.5, '3.5'), amp_output: v(0, '0.0 dB') }),
-    preset('cab', 'cab', 'Big Room V30', CAB),
-    preset('cab', 'cab', 'Tight Split', { cab_and_mic: v(39, '4x12 UK JB Split'), room: v(10, '10 %'), room_type: v(0, 'Small') }),
+    preset('cab_20', 'cab', 'Big Room', CAB),
+    preset('cab_20', 'cab', 'Tight', { cab_and_mic: v(20, '4x12 UK V30'), room: v(10, '10 %'), room_type: v(0, 'Small') }),
   ];
   localStorage.setItem('com.neilsattin.pedal_presets:library', JSON.stringify({ version: 1, presets, boards: [] }));
 
@@ -73,6 +73,8 @@
     board('postfx', 'Surf');
     board('postfx', 'Ambient Wash', (s) => { s[1] = { ...s[1], on: true }; });
     board('postfx', 'Dry and Close', (s) => { s[0] = { ...s[0], on: false }; s[2] = { ...s[2], on: false }; });
+    [library] = L.addCombo(library, { name: 'Plexi Wall', ...L.captureCombo(slot) });
+    [library] = L.addCombo(library, { name: 'Clean Twin', ...L.captureCombo(slot), ampValues: { ...L.captureCombo(slot).ampValues, volume_1: v(3, '3.0') } });
     saveLibrary();
     if (shot === 'presets') open = 'prefx:3';
     if (shot === 'boards') open = 'board:postfx';

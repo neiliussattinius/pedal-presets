@@ -1,11 +1,12 @@
 // For `ua-builder probe --mock tests/fixtures/mock-paradise.js`: a session whose Guitar track has
 // Paradise on insert 1, with made-up values, and a few saved presets (pedal, amp, cab) in the library.
+// Its cab presets are kept under their cabs (`cab_20`), as 0.1.18 files them.
 localStorage.setItem('com.neilsattin.pedal_presets:library', JSON.stringify({ version: 1, presets: [
   { id: 'p1', pedal: 'big_fuzz', side: 'prefx', name: 'Woolly Wall', amp: 'Lion', values: { sustain: { real: 9, display: '9.0' }, tone: { real: 3, display: '3.0' }, volume: { real: 6, display: '6.0' } } },
   { id: 'p2', pedal: 'big_fuzz', side: 'prefx', name: 'Gentle Hair', amp: 'Ruby', values: { sustain: { real: 6.7, display: '6.7' }, tone: { real: 4.5, display: '4.5' }, volume: { real: 5.7, display: '5.7' } } },
   { id: 'p3', pedal: 'lion', side: 'amp', name: 'Plexi Crunch', amp: 'Lion', values: { bass: { real: 6, display: '6.0' }, middle: { real: 7.5, display: '7.5' }, treble: { real: 6.5, display: '6.5' }, volume_1: { real: 8, display: '8.0' }, amp_output: { real: -2, display: '-2.0 dB' } } },
-  { id: 'p4', pedal: 'cab', side: 'cab', name: 'Big room', amp: 'Lion', values: { cab_and_mic: { real: 20, display: '4x12 UK V30' }, room: { real: 65, display: '65 %' }, room_type: { real: 3, display: 'Large Warm' } } },
-  { id: 'p5', pedal: 'cab', side: 'cab', name: 'Tight', amp: 'Lion', values: { cab_and_mic: { real: 40, display: '4x12 UK JB Split' }, room: { real: 10, display: '10 %' }, room_type: { real: 0, display: 'Small' } } },
+  { id: 'p4', pedal: 'cab_20', side: 'cab', name: 'Big room', amp: 'Lion', values: { cab_and_mic: { real: 20, display: '4x12 UK V30' }, room: { real: 65, display: '65 %' }, room_type: { real: 3, display: 'Large Warm' } } },
+  { id: 'p5', pedal: 'cab_40', side: 'cab', name: 'Tight', amp: 'Lion', values: { cab_and_mic: { real: 40, display: '4x12 UK JB Split' }, room: { real: 10, display: '10 %' }, room_type: { real: 0, display: 'Small' } } },
 ] }));
 globalThis.LunaMockSetup = (engine) => {
   globalThis.mockEngine = engine; // lets a probe change Paradise from LUNA's side
