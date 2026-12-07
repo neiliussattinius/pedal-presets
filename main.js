@@ -58,13 +58,15 @@ let details = null; // preset or board id whose details are showing
 let renaming = null; // id being renamed
 let confirmDelete = null; // id asking "delete?"
 let editingNotes = null; // id whose notes are being edited
-let handling = null; // id whose "Handle unsaved changes" choices are showing
+let handling = null; // id whose "How to handle unsaved changes?" choices are showing
 const slotPedals = new Map(); // "<slot path>|prefx:1" -> the pedal last seen in that slot
 // Keyed by keyFor(side, pedal) for a pedal (or the amp, or the cab), boardKey(side) for a side, comboKey() for the combos
 // and rigKey() for Everything:
 const lastLoaded = new Map(); // -> id of the preset or board last loaded or saved there
 const unsaved = new Map(); // -> { data, line }: settings a load replaced that weren't saved anywhere
 const baseline = new Map(); // pedal key -> its settings when the panel first saw it, or last loaded or saved it
+const lunaPresets = new Map(); // slot path -> { uid, dirty }: the Paradise preset LUNA last showed on it
+let quietUntil = 0; // until then LUNA's preset flags are settling after the panel's own load
 let busy = false;
 
 const keyFor = (side, pedal) => `${slot?.path}|${side}|${pedal}`;
@@ -182,6 +184,7 @@ function render() {
   watchRig();
   const rig = L.rig(slot);
   forgetSwappedPedals(rig);
+  forgetOnParadisePreset();
   root.append(...rigSection());
   for (const side of L.SIDES) {
     root.append(...sideSection(side, rig));
@@ -221,6 +224,17 @@ function forgetSwappedPedals(rig) {
   }
 }
 
+// One of Paradise's own presets loaded (or saved) in LUNA is a new starting point: forget what
+// the panel last loaded on this Paradise, and what each pedal was first seen at, as if just opened.
+function forgetOnParadisePreset() {
+  const now = { uid: slot.presetUid.value ?? null, dirty: slot.presetDirty.value === true };
+  const before = lunaPresets.get(slot.path);
+  lunaPresets.set(slot.path, now);
+  if (busy || Date.now() < quietUntil || !L.lunaPresetLoaded(before, now)) return;
+  for (const map of [lastLoaded, baseline]) for (const key of [...map.keys()]) if (key.startsWith(`${slot.path}|`)) map.delete(key);
+  handling = null;
+}
+
 function renderHeader() {
   const where = $('where');
   const which = $('which');
@@ -247,11 +261,19 @@ function toggleList(id) {
 }
 
 // Shown under the name once the settings have moved off what was last loaded; lit, and opens
-// the three choices (Revert, Update, Save as new).
-function changesButton(id, what, label = 'Handle unsaved changes?') {
+// the four choices (Revert, Update, Save as new, Do nothing).
+function changesButton(id, what, label = 'How to handle unsaved changes?') {
   const b = button(label, () => { handling = handling === id ? null : id; render(); }, `changes ask${handling === id ? ' open' : ''}`);
-  b.title = `You've changed ${what} since it was loaded. Click to revert, update it, or save as new.`;
+  b.title = `You've changed ${what} since it was loaded. Click to revert, update it, save as new, or do nothing.`;
   return b;
+}
+
+// "Do nothing" (his name for it, 12/7): leave Paradise and the preset as they are, and stop
+// counting these settings as a change to it. From here they're unsaved settings.
+function doNothing(key) {
+  lastLoaded.delete(key);
+  handling = null;
+  render();
 }
 
 // A button that opens a save box greys out while that box is open.
@@ -261,14 +283,16 @@ function saveOpener(label, id, cls) {
   return b;
 }
 
-// The three choices once the settings have moved off the preset or board last loaded.
-function editedBar(name, { revert, update, saveLabel, id }) {
+// The four choices once the settings have moved off the preset or board last loaded.
+function editedBar(name, { revert, update, saveLabel, id, forget }) {
   const bar = el('div', 'bar edited');
   const r = button(`Revert to "${name}"`, revert);
   r.title = `Put it back to "${name}"`;
   const u = button(`Update "${name}"`, update);
   u.title = `Save these settings into "${name}", replacing what it had`;
-  bar.append(r, u, saveOpener(saveLabel, id));
+  const n = button('Do nothing', forget);
+  n.title = `Leave Paradise and "${name}" as they are, and stop counting this as a change to "${name}"`;
+  bar.append(r, u, saveOpener(saveLabel, id), n);
   return bar;
 }
 
@@ -316,7 +340,7 @@ function sideSection(side, rig) {
   else if (boards.length) st.textContent = 'Not on a saved board';
   if (st.childNodes.length) t.append(st);
   if (!edited && handling === id) handling = null;
-  if (edited) t.append(changesButton(id, `the board "${loaded.name}"`, 'Handle unsaved board changes?'));
+  if (edited) t.append(changesButton(id, `the board "${loaded.name}"`, 'How to handle unsaved board changes?'));
   head.append(t);
   head.append(button(`Boards${boards.length ? ` (${boards.length})` : ''}`, () => toggleList(id), open === id ? 'open' : ''));
   if (!edited) head.append(saveOpener('Save board', id));
@@ -335,6 +359,7 @@ function sideSection(side, rig) {
         },
         saveLabel: 'Save as new board',
         id,
+        forget: () => doNothing(bk),
       }));
     }
     if (saving === id) card.append(boardSaveBox(side, rig, match));
@@ -444,7 +469,7 @@ function comboSection(rig) {
   else if (combos.length) st.textContent = 'Not on a saved combo';
   if (st.childNodes.length) t.append(st);
   if (!edited && handling === id) handling = null;
-  if (edited) t.append(changesButton(id, `the combo "${loaded.name}"`, 'Handle unsaved combo changes?'));
+  if (edited) t.append(changesButton(id, `the combo "${loaded.name}"`, 'How to handle unsaved combo changes?'));
   head.append(t);
   head.append(button(`Combos${combos.length ? ` (${combos.length})` : ''}`, () => toggleList(id), open === id ? 'open' : ''));
   if (!edited) head.append(saveOpener('Save combo', id));
@@ -463,6 +488,7 @@ function comboSection(rig) {
         },
         saveLabel: 'Save as new combo',
         id,
+        forget: () => doNothing(comboKey()),
       }));
     }
     if (saving === id) card.append(comboSaveBox(match));
@@ -588,6 +614,7 @@ function rigSection() {
         },
         saveLabel: 'Save as new preset',
         id,
+        forget: () => doNothing(rigKey()),
       }));
     }
     if (saving === id) card.append(rigSaveBox(match));
@@ -704,7 +731,7 @@ function slotCard(s, rig) {
   else if (onUnsaved) state.textContent = 'Unsaved settings';
   else state.textContent = list.length ? 'Not on a saved preset' : 'No presets saved yet';
   info.append(state);
-  // Edited from a preset: a lit question under the name opens the three choices.
+  // Edited from a preset: a lit question under the name opens the four choices.
   if (!edited && handling === id) handling = null;
   if (edited) info.append(changesButton(id, `"${loaded.name}"`));
   row.append(info);
@@ -724,6 +751,7 @@ function slotCard(s, rig) {
       },
       saveLabel: 'Save as new preset',
       id,
+      forget: () => doNothing(k),
     }));
   }
   if (saving === id) card.append(pedalSaveBox(s, rig, match));
@@ -927,6 +955,7 @@ async function loadPedal(s, values, label, presetId, name, keptLine = `What you 
     say(`Couldn't load "${name}": ${e.message}`);
   } finally {
     busy = false;
+    quietUntil = Date.now() + 2000;
     scheduleRender();
   }
 }
@@ -961,6 +990,7 @@ async function loadBoard(side, slots, label, boardId, name, keptLine = `What you
     say(`Couldn't load "${name}": ${e.message}`);
   } finally {
     busy = false;
+    quietUntil = Date.now() + 2000;
     scheduleRender();
   }
 }
@@ -992,6 +1022,7 @@ async function loadCombo(combo, label, comboId, name, keptLine = `What you had b
     say(`Couldn't load "${name}": ${e.message}`);
   } finally {
     busy = false;
+    quietUntil = Date.now() + 2000;
     scheduleRender();
   }
 }
@@ -1034,6 +1065,7 @@ async function loadRig(rig, label, rigId, name, keptLine = `What you had before 
     say(`Couldn't load "${name}": ${e.message}`);
   } finally {
     busy = false;
+    quietUntil = Date.now() + 2000;
     scheduleRender();
   }
 }
@@ -1298,7 +1330,7 @@ async function bindSlot(seq) {
   if (seq !== bindSeq) return;
   try { await slot.controls.reload(); } catch { await slot.controls.load(); }
   if (seq !== bindSeq) return;
-  slotOffs.push(slot.controls.onChange(scheduleRender));
+  slotOffs.push(slot.controls.onChange(scheduleRender), slot.presetUid.onChange(scheduleRender), slot.presetDirty.onChange(scheduleRender));
   render();
 }
 

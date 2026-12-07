@@ -60,7 +60,7 @@ in the Add Ons menu, so after that you can open it from the standalone too.
 ![The Pedal Presets panel: a Big Fuzz's saved presets, a Gold Overdrive changed after loading a preset, and the boards after the amp](docs/screenshots.png)
 
 *Left to right: a pedal's saved presets, with the one it's on highlighted; a pedal changed after
-loading a preset, with its three choices; the boards saved for the pedals after the amp.*
+loading a preset, with its four choices; the boards saved for the pedals after the amp.*
 
 **Pedal presets**
 
@@ -70,10 +70,13 @@ loading a preset, with its three choices; the boards saved for the pedals after 
 - **Presets** lists that pedal's saved presets. Click one to load it; ↑ and ↓ step through them
   while you play. Each load is one step in LUNA's undo history.
 - Change a pedal that isn't on a preset and its Save button lights up as **Save?**.
-- Change a pedal after loading a preset and **Handle unsaved changes?** lights up under its name,
-  with three choices: revert to the preset, update the preset, or save as a new one.
+- Change a pedal after loading a preset and **How to handle unsaved changes?** lights up under its
+  name, with four choices: revert to the preset, update the preset, save as a new one, or do
+  nothing (leave it as it is, and stop counting it as a change to that preset).
 - If loading a preset would replace settings you never saved, they're kept at the top of the list
   as **Reload previous unsaved settings**, so nothing you dialled in is lost by trying presets.
+- Loading one of Paradise's own presets in LUNA starts afresh: nothing counts as a change to the
+  preset, board, combo or Everything preset Pedal Presets loaded before it.
 - The **i** button beside a preset shows its settings and lets you rename it, add a note, share it
   or delete it. The bin button deletes too, after asking.
 
@@ -100,8 +103,9 @@ pedal's, and the section has Save combo and Combos, like a side's boards.
   A combo keeps which amp, all its knobs and its output, which cab, and the room. Click one in
   **Combos** to load the whole pairing as one undo step; ↑ and ↓ step through them while you play.
   The amp and cab cards still show which of their own presets they're on.
-- Change the amp or the cab after loading a combo and **Handle unsaved combo changes?** lights up,
-  with the same three choices a pedal has: revert to the combo, update it, or save as a new combo.
+- Change the amp or the cab after loading a combo and **How to handle unsaved combo changes?**
+  lights up, with the same four choices a pedal has: revert to the combo, update it, save as a new
+  combo, or do nothing.
   If loading a combo would replace an amp and cab you never saved, they're kept at the top of the
   list as **Reload previous unsaved combo**.
 - **Which to save.** An amp preset is an amp sound you'd put in front of any cab. A cab preset is a

@@ -695,6 +695,16 @@ describe('a board saved on Paradise 2, loaded on v1', () => {
     await expect(logic.write(refused, 30, 'slot 3')).rejects.toThrow('Paradise refused slot 3 = 30 (uasrv.invalid_value)');
   });
 
+  it('tells one of Paradise\'s own presets loaded in LUNA from a change made to Paradise', () => {
+    const at = (uid, dirty) => ({ uid, dirty });
+    expect(logic.lunaPresetLoaded(undefined, at('a', false))).toBe(false);     // first look
+    expect(logic.lunaPresetLoaded(at('a', false), at('b', false))).toBe(true);  // another preset
+    expect(logic.lunaPresetLoaded(at('a', true), at('a', false))).toBe(true);   // the same one again
+    expect(logic.lunaPresetLoaded(at('a', false), at('a', true))).toBe(false);  // a knob turned
+    expect(logic.lunaPresetLoaded(at('a', true), at(null, false))).toBe(false); // no preset any more
+    expect(logic.lunaPresetLoaded(at(null, false), at('a', false))).toBe(true);
+  });
+
   it('sets a 224 Reverb knob by its position when LUNA refuses its raw number', async () => {
     // Live 12/7: the 224's Mix reads 16384 at 50 %, and LUNA refused 23101 (70.5 %) as a real value.
     const no = () => Promise.reject(Object.assign(new Error('invalid'), { code: 'uasrv.invalid_value' }));

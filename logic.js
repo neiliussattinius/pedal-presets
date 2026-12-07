@@ -150,6 +150,18 @@ const AddOnLogic = {
     }
   },
 
+  /**
+   * Whether LUNA put one of Paradise's own presets on it between two looks (`{ uid, dirty }`, from
+   * the plugin's preset_uid and preset_uid_dirty): another preset, or the same one again (changed,
+   * then clean). That's a new starting point, not a change to what the panel last loaded (12/7: an
+   * Everything preset showed as edited after a Paradise preset with another amp and cab). The
+   * preset id going away never counts.
+   */
+  lunaPresetLoaded(before, now) {
+    if (!before || !now?.uid) return false;
+    return now.uid !== before.uid || (before.dirty === true && now.dirty === false);
+  },
+
   /** The 0..1 position of raw value `v` on a 224 Reverb knob (RAW_KNOBS); undefined for any other. */
   rawPosition(c, v) {
     if (typeof v !== 'number' || !RAW_KNOBS.test(AddOnLogic.controlIdOf(c))) return undefined;
