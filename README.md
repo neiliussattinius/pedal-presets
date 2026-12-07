@@ -132,6 +132,13 @@ pedal's, and the section has Save combo and Combos, like a side's boards.
   presets, say) over to Paradise 1, load it in Paradise 2, press **Save everything**, then load
   that on Paradise 1.
 
+We wanted Everything to be easy, but once one preset covers the whole of Paradise, it gets hard
+to know when to ask whether you want to update it. When you change something after loading one,
+are you changing that preset, or starting a new experiment? We did our best to handle what we
+thought you'd be doing. A change you make by hand counts as a change to the preset, and **Do
+nothing** tells Pedal Presets it isn't one. Loading one of Paradise's own presets in LUNA counts as
+starting over. If it guesses wrong for the way you work, say so in Issues.
+
 **Paradise 1 and 2**
 
 Presets, boards, combos and Everything presets saved on either version load on the other. Paradise 2 adds pedals
