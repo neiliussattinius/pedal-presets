@@ -268,7 +268,7 @@ function changesButton(id, what, label = 'How to handle unsaved changes?') {
   return b;
 }
 
-// "Do nothing" (his name for it, 12/7): leave Paradise and the preset as they are, and stop
+// "Do nothing" (12/7): leave Paradise and the preset as they are, and stop
 // counting these settings as a change to it. From here they're unsaved settings.
 function doNothing(key) {
   lastLoaded.delete(key);

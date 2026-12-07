@@ -17,11 +17,11 @@
 // cab preset belongs to one cab and mic choice, as an amp preset belongs to one model, and keeps
 // the room and room type with it (Paradise has no other settings per cab; room is shared by all
 // cabs). In the library they are presets whose `side` is 'amp' (with `pedal` the amp model) or
-// 'cab' (with `pedal` the cab, `cab_20` for choice 20). A combo (12/6, his name for it) is the
+// 'cab' (with `pedal` the cab, `cab_20` for choice 20). A combo (12/6) is the
 // amp and cab section as a whole, as a board is one side: amp model, its knobs, the amp output,
 // cab and mic, room and room type.
 //
-// Everything (12/7, his name for it) is the whole of Paradise in one preset: both boards, the combo,
+// Everything (12/7) is the whole of Paradise in one preset: both boards, the combo,
 // and the controls that belong to the rig as a whole (EXTRA_IDS: each side's on/off and level, the
 // amp's on/off, the noise gate, the output). Paradise's own presets do this too, but Paradise 1 and
 // Paradise 2 are two plugins (uaudio_paradise_guitar_studio, _v2) and keep their presets apart; an
