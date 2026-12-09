@@ -78,6 +78,18 @@ const RAW_FULL = 32768;
 const SLOTS_PER_SIDE = 5;
 const PARADISE = /paradise_guitar_studio/i;
 const STORAGE_KEY = 'com.neilsattin.pedal_presets:library';
+// The library's home since 0.1.21: LUNA's own preferences, under a context named by the Add On's id. LUNA
+// writes it to a file of its own at once, so it outlasts updates (each one a new install, with empty page
+// storage), sessions and restarts. The page's localStorage keeps a copy, and is where earlier versions kept it.
+const PREFS_CONTEXT = 'com.neilsattin.pedal_presets';
+const PREFS_KEY = 'library';
+const MOVED_KEY = 'com.neilsattin.pedal_presets:inLunaPreferences'; // this install's library was added to LUNA's
+// A backup of the library in each session it's used in (session storage travels inside the session file, which
+// resetting LUNA's preferences doesn't touch): one record per library, named by the library's own id, so a shared
+// session holds each person's copy side by side and none overwrites another.
+const BACKUP_CONTEXT = 'com.neilsattin.pedal_presets.backup';
+const LIBRARY_ID_PREF = 'libraryId';
+const LIBRARY_ID_KEY = 'com.neilsattin.pedal_presets:libraryId';
 const SHARE_TAG = 'pedalPresets';
 
 const titleCase = (s) => s.split('_').map((w) => (/^\d/.test(w) ? w : w.charAt(0).toUpperCase() + w.slice(1))).join(' ');
@@ -87,7 +99,7 @@ const close = (a, b) => (typeof a === 'number' && typeof b === 'number' ? Math.a
 const same = (a, b) => (typeof a === 'boolean' || typeof b === 'boolean' ? Boolean(a) === Boolean(b) : close(a, b));
 
 const AddOnLogic = {
-  PEDALS_V1, PEDALS, AMPS_V1, AMPS, SIDES, SECTIONS, SIDE_NAMES, SLOTS_PER_SIDE, STORAGE_KEY, EXTRA_IDS,
+  PEDALS_V1, PEDALS, AMPS_V1, AMPS, SIDES, SECTIONS, SIDE_NAMES, SLOTS_PER_SIDE, STORAGE_KEY, PREFS_CONTEXT, PREFS_KEY, MOVED_KEY, BACKUP_CONTEXT, LIBRARY_ID_PREF, LIBRARY_ID_KEY, EXTRA_IDS,
 
   /** Is this insert slot a Paradise Guitar Studio (v1 or, by name, v2)? */
   isParadise(slot) {
@@ -529,7 +541,7 @@ const AddOnLogic = {
     const c = (library.combos ?? []).find((x) => x.id === id);
     if (!c || !name.trim()) return library;
     const unique = AddOnLogic.uniqueComboName(library, name.trim(), id);
-    return { ...library, combos: library.combos.map((x) => (x.id === id ? { ...x, name: unique } : x)) };
+    return { ...library, combos: library.combos.map((x) => (x.id === id ? { ...x, name: unique, updated: new Date().toISOString() } : x)) };
   },
 
   /** Add shared combos; one already there (the same combo) is skipped. Returns `[library, added, skipped]`. */
@@ -679,7 +691,7 @@ const AddOnLogic = {
     const b = (library.boards ?? []).find((x) => x.id === id);
     if (!b || !name.trim()) return library;
     const unique = AddOnLogic.uniqueBoardName(library, b.side, name.trim(), id);
-    return { ...library, boards: library.boards.map((x) => (x.id === id ? { ...x, name: unique } : x)) };
+    return { ...library, boards: library.boards.map((x) => (x.id === id ? { ...x, name: unique, updated: new Date().toISOString() } : x)) };
   },
 
   // ---- Everything: the whole of Paradise in one preset ----
@@ -807,7 +819,7 @@ const AddOnLogic = {
     const r = (library.rigs ?? []).find((x) => x.id === id);
     if (!r || !name.trim()) return library;
     const unique = AddOnLogic.uniqueRigName(library, name.trim(), id);
-    return { ...library, rigs: library.rigs.map((x) => (x.id === id ? { ...x, name: unique } : x)) };
+    return { ...library, rigs: library.rigs.map((x) => (x.id === id ? { ...x, name: unique, updated: new Date().toISOString() } : x)) };
   },
 
   /** Add shared Everything presets; one already there (the same settings) is skipped. Returns `[library, added, skipped]`. */
@@ -823,10 +835,144 @@ const AddOnLogic = {
     return [lib, added, skipped];
   },
 
-  // ---- the library (plain data; main.js keeps it in localStorage) ----
+  // ---- the library (plain data; main.js keeps it in LUNA's preferences, with a copy in localStorage) ----
 
   emptyLibrary() {
-    return { version: 1, presets: [], boards: [], combos: [], rigs: [] };
+    return { version: 1, presets: [], boards: [], combos: [], rigs: [], deleted: [] };
+  },
+
+  /** How many presets, boards, combos and Everything presets a library holds. */
+  libraryCount(lib) {
+    return ['presets', 'boards', 'combos', 'rigs'].reduce((n, k) => n + (lib?.[k]?.length ?? 0), 0);
+  },
+
+  /** A library read from LUNA's preferences (an object, or text from an older write), or null when there is none. */
+  libraryFrom(value) {
+    if (value === undefined || value === null) return null;
+    return AddOnLogic.parseLibrary(typeof value === 'string' ? value : JSON.stringify(value));
+  },
+
+  /**
+   * Two copies of a library made one: every item from either, and where both hold the same item (same
+   * id), the copy changed last (`updated`; on a tie, `base`'s). An item either copy records as deleted
+   * after it last changed stays deleted. Returns `[library, added]`, added counting items `base` lacked.
+   */
+  mergeLibraries(base, extra) {
+    const when = (x) => Date.parse(x?.updated ?? x?.created ?? '') || 0;
+    const gone = new Map();
+    for (const d of [...(base.deleted ?? []), ...(extra?.deleted ?? [])]) {
+      const at = Date.parse(d.at) || 0;
+      if (at > (gone.get(d.id) ?? -1)) gone.set(d.id, at);
+    }
+    const out = { ...base, deleted: [...gone].map(([id, at]) => ({ id, at: new Date(at).toISOString() })) };
+    let added = 0;
+    for (const k of ['presets', 'boards', 'combos', 'rigs']) {
+      const byId = new Map();
+      for (const x of base[k] ?? []) byId.set(x.id, x);
+      const had = new Set(byId.keys());
+      for (const x of extra?.[k] ?? []) {
+        if (x?.id === undefined) continue;
+        const mine = byId.get(x.id);
+        if (!mine || when(x) > when(mine)) byId.set(x.id, x);
+      }
+      out[k] = [...byId.values()].filter((x) => !(gone.has(x.id) && gone.get(x.id) >= when(x)));
+      added += out[k].filter((x) => !had.has(x.id)).length;
+    }
+    return [out, added];
+  },
+
+  /** A new library id, for its record in each session's backup. */
+  newLibraryId() {
+    return `lib_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+  },
+
+  /**
+   * The session copies worth offering, newest first: `records` is `[{ id, value }]` from the session's backup
+   * context, each value `{ savedAt, library }`. Copies with nothing in them are left out.
+   */
+  sessionCopies(records) {
+    return (records ?? [])
+      .map(({ id, value }) => ({ id, savedAt: value?.savedAt ?? '', library: AddOnLogic.libraryFrom(value?.library) }))
+      .filter((c) => c.library && AddOnLogic.libraryCount(c.library) > 0)
+      .sort((a, b) => (Date.parse(b.savedAt) || 0) - (Date.parse(a.savedAt) || 0));
+  },
+
+  /**
+   * What `other` holds that `mine` doesn't, by the same test Sharing uses (a preset with the same pedal and
+   * settings, a board with the same slots and so on counts as had, whatever its name), or null if nothing.
+   */
+  newTo(mine, other) {
+    const out = { presets: [], boards: [], combos: [], rigs: [] };
+    const has = { presets: 'importPresets', boards: 'importBoards', combos: 'importCombos', rigs: 'importRigs' };
+    for (const [k, fn] of Object.entries(has)) {
+      for (const x of other?.[k] ?? []) if (AddOnLogic[fn](mine, [x])[1]) out[k].push(x);
+    }
+    return AddOnLogic.libraryCount(out) ? out : null;
+  },
+
+  /**
+   * The session copies worth offering: those from other libraries (not `ownId`) that hold something `mine`
+   * doesn't, each with `fresh` (just those items), in the order given (newest first).
+   */
+  offers(copies, mine, ownId) {
+    const out = [];
+    for (const c of copies ?? []) {
+      if (ownId && c.id === ownId) continue;
+      const fresh = AddOnLogic.newTo(mine, c.library);
+      if (fresh) out.push({ ...c, fresh });
+    }
+    return out;
+  },
+
+  /**
+   * Where Next library goes: the first offer saved before the one being shown (`currentId`), in the order of
+   * `copies`, or back to the first. -1 when there are no offers.
+   */
+  nextOffer(offers, copies, currentId) {
+    if (!offers?.length) return -1;
+    const pos = (id) => (copies ?? []).findIndex((c) => c.id === id);
+    const here = pos(currentId);
+    const i = offers.findIndex((o) => pos(o.id) > here);
+    return i < 0 ? 0 : i;
+  },
+
+  /** Whether `lib` already has `x` (kind "preset", "board", "combo", else an Everything preset), by the same test. */
+  hasItem(lib, x, kind) {
+    const fn = { preset: 'importPresets', board: 'importBoards', combo: 'importCombos' }[kind] ?? 'importRigs';
+    return AddOnLogic[fn](lib, [x])[1] === 0;
+  },
+
+  /** Add everything in `items` ({ presets, boards, combos, rigs }) that `lib` lacks. Returns `[library, added]`. */
+  keepAll(lib, items) {
+    let out = lib;
+    let added = 0;
+    for (const [k, fn] of [['presets', 'importPresets'], ['boards', 'importBoards'], ['combos', 'importCombos'], ['rigs', 'importRigs']]) {
+      const [next, n] = AddOnLogic[fn](out, items?.[k] ?? []);
+      out = next;
+      added += n;
+    }
+    return [out, added];
+  },
+
+  /** In words: "21 presets, 5 boards, 2 combos and 1 Everything preset". */
+  libraryWords(lib) {
+    const n = (k, w) => (k ? `${k} ${w}${k === 1 ? '' : 's'}` : '');
+    const parts = [n(lib?.presets?.length, 'preset'), n(lib?.boards?.length, 'board'), n(lib?.combos?.length, 'combo'), n(lib?.rigs?.length, 'Everything preset')].filter(Boolean);
+    return parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}` : (parts[0] ?? 'nothing');
+  },
+
+  /**
+   * Where the library comes from when the panel connects. `stored` is what LUNA's preferences hold (null
+   * if nothing yet), `local` the page's own copy, `moved` whether this install's copy was already added to
+   * LUNA's. The first time an install connects, anything only in its own copy (a library from before LUNA's
+   * preferences were used) is added to LUNA's; after that LUNA's is the library, so nothing deleted comes back.
+   * Returns `{ library, write }`, `write` when LUNA's preferences should be given the result.
+   */
+  startingLibrary(stored, local, moved) {
+    if (!stored) return { library: local, write: AddOnLogic.libraryCount(local) > 0 };
+    if (moved) return { library: stored, write: false };
+    const [library, added] = AddOnLogic.mergeLibraries(stored, local);
+    return { library, write: added > 0 };
   },
 
   parseLibrary(text) {
@@ -839,6 +985,7 @@ const AddOnLogic = {
           boards: (Array.isArray(lib.boards) ? lib.boards : []).filter(AddOnLogic.isBoard),
           combos: (Array.isArray(lib.combos) ? lib.combos : []).filter(AddOnLogic.isCombo),
           rigs: (Array.isArray(lib.rigs) ? lib.rigs : []).filter(AddOnLogic.isRig),
+          deleted: (Array.isArray(lib.deleted) ? lib.deleted : []).filter((d) => typeof d?.id === 'string' && typeof d?.at === 'string'),
         };
       }
     } catch { /* fall through */ }
@@ -912,7 +1059,8 @@ const AddOnLogic = {
 
   /** Set (or clear) a preset's, a board's, a combo's or an Everything preset's notes. */
   setNotes(library, id, notes) {
-    const set = (p) => (p.id === id ? { ...p, notes: (notes ?? '').trim() } : p);
+    const now = new Date().toISOString();
+    const set = (p) => (p.id === id ? { ...p, notes: (notes ?? '').trim(), updated: now } : p);
     return { ...library, presets: library.presets.map(set), boards: (library.boards ?? []).map(set), combos: (library.combos ?? []).map(set), rigs: (library.rigs ?? []).map(set) };
   },
 
@@ -925,13 +1073,15 @@ const AddOnLogic = {
     const p = library.presets.find((x) => x.id === id);
     if (!p || !name.trim()) return library;
     const unique = AddOnLogic.uniqueName(library, p.pedal, name.trim(), id, p.side);
-    return { ...library, presets: library.presets.map((x) => (x.id === id ? { ...x, name: unique } : x)) };
+    return { ...library, presets: library.presets.map((x) => (x.id === id ? { ...x, name: unique, updated: new Date().toISOString() } : x)) };
   },
 
   /** Delete a preset, a board, a combo or an Everything preset. */
   deletePreset(library, id) {
     const keep = (x) => x.id !== id;
-    return { ...library, presets: library.presets.filter(keep), boards: (library.boards ?? []).filter(keep), combos: (library.combos ?? []).filter(keep), rigs: (library.rigs ?? []).filter(keep) };
+    // Remembered, so that bringing back an older copy of the library (recovery, a merge) can't revive it.
+    const deleted = [...(library.deleted ?? []).filter(keep), { id, at: new Date().toISOString() }].slice(-1000);
+    return { ...library, presets: library.presets.filter(keep), boards: (library.boards ?? []).filter(keep), combos: (library.combos ?? []).filter(keep), rigs: (library.rigs ?? []).filter(keep), deleted };
   },
 
   // ---- sharing: presets and boards as text, to paste into a message and back ----

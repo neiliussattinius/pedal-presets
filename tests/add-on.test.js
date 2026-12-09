@@ -740,3 +740,150 @@ describe('a board saved on Paradise 2, loaded on v1', () => {
     expect(plan.writes.map(([, , what]) => what)).toEqual(['224 Reverb Program', '224 Reverb Bass Reverb Time', '224 Reverb Mix']);
   });
 });
+
+describe("the library's home: LUNA's preferences", () => {
+  const p = (id, name = id) => ({ id, pedal: 'big_fuzz', side: 'prefx', name, values: { sustain: { real: 5, display: '5.0' } } });
+  const lib = (...presets) => ({ ...logic.emptyLibrary(), presets });
+
+  it('reads what LUNA holds, as an object or as text, and nothing as null', () => {
+    expect(logic.libraryFrom(undefined)).toBeNull();
+    expect(logic.libraryFrom(null)).toBeNull();
+    expect(logic.libraryFrom(lib(p('a'))).presets.map((x) => x.id)).toEqual(['a']);
+    expect(logic.libraryFrom(JSON.stringify(lib(p('b')))).presets.map((x) => x.id)).toEqual(['b']);
+    expect(logic.libraryCount({ presets: [1, 2], boards: [3], combos: [], rigs: [4] })).toBe(4);
+  });
+
+  it('merges by id, keeping what is there and adding only what is missing', () => {
+    const [m, added] = logic.mergeLibraries(lib(p('a', 'Mine')), lib(p('a', 'Old name'), p('b')));
+    expect(m.presets.map((x) => [x.id, x.name])).toEqual([['a', 'Mine'], ['b', 'b']]);
+    expect(added).toBe(1);
+  });
+
+  it("first connect with nothing in LUNA: this install's library goes to LUNA", () => {
+    expect(logic.startingLibrary(null, lib(p('a')), false)).toEqual({ library: lib(p('a')), write: true });
+    expect(logic.startingLibrary(null, lib(), false)).toEqual({ library: lib(), write: false });
+  });
+
+  it('after an update (new install, empty page storage), the library comes from LUNA', () => {
+    expect(logic.startingLibrary(lib(p('a'), p('b')), lib(), false)).toEqual({ library: lib(p('a'), p('b')), write: false });
+  });
+
+  it("an install's own presets from before are added once, and a later delete stays deleted", () => {
+    const first = logic.startingLibrary(lib(p('a')), lib(p('a'), p('old')), false);
+    expect(first.library.presets.map((x) => x.id)).toEqual(['a', 'old']);
+    expect(first.write).toBe(true);
+    // Moved already: 'old' was deleted since, so the page's stale copy must not bring it back.
+    expect(logic.startingLibrary(lib(p('a')), lib(p('a'), p('old')), true)).toEqual({ library: lib(p('a')), write: false });
+  });
+
+  it('keeps the copy changed last when two copies hold the same item', () => {
+    const old = { ...p('a', 'Crunch'), updated: '2026-12-01T10:00:00.000Z' };
+    const newer = { ...p('a', 'Crunch, darker'), updated: '2026-12-05T10:00:00.000Z' };
+    expect(logic.mergeLibraries(lib(old), lib(newer))[0].presets[0].name).toBe('Crunch, darker');
+    expect(logic.mergeLibraries(lib(newer), lib(old))[0].presets[0].name).toBe('Crunch, darker');
+  });
+
+  it('a rename or a notes edit counts as a change; a delete is remembered and wins over an older copy', () => {
+    let l = lib({ ...p('a', 'One'), updated: '2026-01-01T00:00:00.000Z' }, { ...p('b', 'Two'), updated: '2026-01-01T00:00:00.000Z' });
+    l = logic.renamePreset(l, 'a', 'Uno');
+    l = logic.setNotes(l, 'b', 'verse');
+    expect(Date.parse(l.presets[0].updated)).toBeGreaterThan(Date.parse('2026-06-01'));
+    expect(Date.parse(l.presets[1].updated)).toBeGreaterThan(Date.parse('2026-06-01'));
+    const before = lib({ ...p('c'), updated: '2026-01-01T00:00:00.000Z' }, ...l.presets);
+    const after = logic.deletePreset(before, 'c');
+    expect(after.deleted.map((d) => d.id)).toEqual(['c']);
+    // An older copy (from before the delete) brings everything else, but not 'c'.
+    const [merged] = logic.mergeLibraries(after, before);
+    expect(merged.presets.map((x) => x.id).sort()).toEqual(['a', 'b']);
+    expect(logic.parseLibrary(JSON.stringify(after)).deleted.map((d) => d.id)).toEqual(['c']);
+  });
+
+  it("keeps a whole library in LUNA's preferences and reads it back (mock engine)", async () => {
+    const engine = new Luna.MockEngine();
+    await engine.settled();
+    const luna = await Luna.connect({ port_: engine.port() });
+    const prefs = luna.preferences.context(logic.PREFS_CONTEXT);
+    expect(await prefs.get(logic.PREFS_KEY)).toBeUndefined();
+    const big = lib(...Array.from({ length: 300 }, (_, i) => p(`p${i}`, `Preset ${i}`)));
+    await prefs.set(logic.PREFS_KEY, big);
+    const back = logic.libraryFrom(await luna.preferences.context(logic.PREFS_CONTEXT).get(logic.PREFS_KEY));
+    expect(back.presets).toHaveLength(300);
+    expect(back.presets[299]).toEqual(big.presets[299]);
+  });
+});
+
+describe('the session copy: a backup of the library inside each session', () => {
+  const p = (id) => ({ id, pedal: 'big_fuzz', side: 'prefx', name: id, values: { sustain: { real: 5, display: '5.0' } } });
+  const lib = (...presets) => ({ ...logic.emptyLibrary(), presets });
+
+  it('offers the copies with something in them, newest first, and says what they hold', () => {
+    const copies = logic.sessionCopies([
+      { id: 'lib_old', value: { savedAt: '2026-12-01T10:00:00.000Z', library: lib(p('a')) } },
+      { id: 'lib_empty', value: { savedAt: '2026-12-09T10:00:00.000Z', library: lib() } },
+      { id: 'lib_new', value: { savedAt: '2026-12-05T10:00:00.000Z', library: lib(p('b'), p('c')) } },
+      { id: 'lib_junk', value: 'nonsense' },
+    ]);
+    expect(copies.map((c) => c.id)).toEqual(['lib_new', 'lib_old']);
+    expect(logic.libraryWords(copies[0].library)).toBe('2 presets');
+    expect(logic.libraryWords({ presets: [1], boards: [1, 2], combos: [], rigs: [1] })).toBe('1 preset, 2 boards and 1 Everything preset');
+  });
+
+  it("finds what another library holds that this one doesn't, by settings rather than name", () => {
+    const mine = lib(p('a'));
+    const twin = { ...p('a2'), name: 'Same settings, other name' };
+    const other = { ...p('b'), values: { sustain: { real: 9, display: '9.0' } } };
+    expect(logic.newTo(mine, lib(twin))).toBeNull();
+    expect(logic.newTo(mine, lib(twin, other)).presets.map((x) => x.id)).toEqual(['b']);
+  });
+
+  it('offers every other library with something new, skips its own, and steps through them in order', () => {
+    const v = (id, n) => ({ ...p(id), values: { sustain: { real: n, display: `${n}.0` } } });
+    const mine = lib(v('a', 1));
+    const copies = [
+      { id: 'lib_mine', savedAt: '2026-12-09', library: lib(v('a', 1), v('z', 9)) },
+      { id: 'lib_x', savedAt: '2026-12-08', library: lib(v('a2', 1), v('b', 2)) },
+      { id: 'lib_had', savedAt: '2026-12-07', library: lib(v('a3', 1)) },
+      { id: 'lib_y', savedAt: '2026-12-06', library: lib(v('c', 3), v('d', 4)) },
+    ];
+    const offers = logic.offers(copies, mine, 'lib_mine');
+    expect(offers.map((o) => o.id)).toEqual(['lib_x', 'lib_y']);
+    expect(offers[0].fresh.presets.map((x) => x.id)).toEqual(['b']);
+    expect(offers[1].fresh.presets.map((x) => x.id)).toEqual(['c', 'd']);
+    // After a reset the library is empty and has no id yet: every copy is offered, whole.
+    expect(logic.offers(copies, lib(), null).map((o) => o.id)).toEqual(['lib_mine', 'lib_x', 'lib_had', 'lib_y']);
+    // Next library: x -> y -> back to x; from a library no longer offered (all kept), the next one after it.
+    expect(logic.nextOffer(offers, copies, 'lib_x')).toBe(1);
+    expect(logic.nextOffer(offers, copies, 'lib_y')).toBe(0);
+    expect(logic.nextOffer(offers, copies, 'lib_had')).toBe(1);
+    expect(logic.nextOffer([], copies, 'lib_x')).toBe(-1);
+  });
+
+  it('tells which items a library already has, and keeps all the rest at once', () => {
+    const v = (id, n) => ({ ...p(id), values: { sustain: { real: n, display: `${n}.0` } } });
+    const mine = lib(v('a', 1));
+    expect(logic.hasItem(mine, v('a2', 1), 'preset')).toBe(true);
+    expect(logic.hasItem(mine, v('b', 2), 'preset')).toBe(false);
+    const [kept, added] = logic.keepAll(mine, { presets: [v('a2', 1), v('b', 2), v('c', 3)], boards: [], combos: [], rigs: [] });
+    expect(added).toBe(2);
+    expect(kept.presets.map((x) => x.values.sustain.real)).toEqual([1, 2, 3]);
+    expect(logic.hasItem(kept, v('b', 2), 'preset')).toBe(true);
+  });
+
+  it('keeps one record per library in a session, side by side, and reads a whole library back (mock engine)', async () => {
+    const engine = new Luna.MockEngine();
+    engine.addSession('abc', { name: 'Demo', tracks: ['Guitar'] });
+    await engine.settled();
+    const luna = await Luna.connect({ port_: engine.port() });
+    const session = await luna.session();
+    const store = session.storage.context(logic.BACKUP_CONTEXT);
+    await store.load();
+    const mine = lib(...Array.from({ length: 300 }, (_, i) => p(`p${i}`)));
+    await store.add('lib_mine', 'copy', { savedAt: '2026-12-08T10:00:00.000Z', library: mine });
+    await store.add('lib_theirs', 'copy', { savedAt: '2026-12-07T10:00:00.000Z', library: lib(p('x')) });
+    await store.set('lib_mine', 'copy', { savedAt: '2026-12-08T11:00:00.000Z', library: mine });
+    const copies = logic.sessionCopies(store.records.value.map((id) => ({ id, value: store.value(id, 'copy').value })));
+    expect(copies.map((c) => c.id)).toEqual(['lib_mine', 'lib_theirs']);
+    expect(copies[0].library.presets).toHaveLength(300);
+    expect(copies[1].library.presets.map((x) => x.id)).toEqual(['x']);
+  });
+});

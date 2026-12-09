@@ -3,8 +3,9 @@
 // the amp and the cab save, show, step through and recall their presets, and each side save and
 // recall a whole board, and the amp and cab section save and recall a whole combo. Everything,
 // at the top, saves and recalls the whole of Paradise at once, on either version of it.
-// The library lives in this page's localStorage, which LUNA keeps across launches for as long
-// as the Add On id stays the same.
+// The library lives in LUNA's own preferences, under the Add On's id, so it outlasts updates of
+// Pedal Presets: LUNA counts each update as a new install and gives it empty page storage. The
+// page's localStorage keeps a copy, and is where versions up to 0.1.19 kept the library.
 
 const L = AddOnLogic;
 const $ = (id) => document.getElementById(id);
@@ -36,10 +37,181 @@ let watchedIds = '';
 let bindSeq = 0;
 
 let library = L.parseLibrary(localStorage.getItem(L.STORAGE_KEY));
+let prefs = null; // LUNA's preferences for this Add On, once read; null: the page's own copy only
+let libraryReady = false; // read from LUNA (or found unreadable)
+let prefsBusy = false;
+let prefsAgain = false;
+let prefsUnsaved = false;
+let prefsWarned = false;
+function keepLocal() {
+  try { localStorage.setItem(L.STORAGE_KEY, JSON.stringify(library)); } catch { /* LUNA's copy still has it */ }
+}
 function saveLibrary() {
-  localStorage.setItem(L.STORAGE_KEY, JSON.stringify(library));
+  keepLocal();
+  void saveToLuna();
+  void backupToSession();
   updateCount();
   if ($('sharing').open) renderShareList();
+}
+// One write at a time, always of the latest library.
+async function saveToLuna() {
+  if (!prefs) return;
+  if (prefsBusy) { prefsAgain = true; return; }
+  prefsBusy = true;
+  try {
+    do {
+      prefsAgain = false;
+      await prefs.set(L.PREFS_KEY, library);
+    } while (prefsAgain);
+    prefsUnsaved = false;
+  } catch (e) {
+    prefsUnsaved = true;
+    if (!prefsWarned) {
+      prefsWarned = true;
+      say(`LUNA didn't take the latest change to your presets (${e.code ?? e.message}). It's kept in this panel, and goes to LUNA again with the next change.`);
+    }
+  } finally {
+    prefsBusy = false;
+  }
+}
+// The session copy: a backup of the library inside each session it's used in, under this library's own id.
+// It's only ever written from the library, and read back only to offer it when the library is empty: LUNA's
+// preferences are always the library.
+let libraryId = null;
+let backupBusy = false;
+let backupAgain = false;
+let sessionCopies = []; // what the open session holds: [{ id, savedAt, library }], newest first
+let copiesRead = false; // whether the open session's copies have been read (until then, nothing is offered or asked)
+function rememberLibraryId(id) {
+  libraryId = id;
+  try { localStorage.setItem(L.LIBRARY_ID_KEY, id); } catch { /* LUNA's preferences hold it too */ }
+  if (prefs) prefs.set(L.LIBRARY_ID_PREF, id).catch(() => {});
+}
+async function backupToSession() {
+  // Nothing to keep yet (an empty library that never deleted anything): leave the session alone.
+  if (!session || !libraryReady || (L.libraryCount(library) === 0 && !library.deleted?.length)) return;
+  if (backupBusy) { backupAgain = true; return; }
+  backupBusy = true;
+  try {
+    do {
+      backupAgain = false;
+      if (!libraryId) rememberLibraryId(L.newLibraryId());
+      const store = session.storage.context(L.BACKUP_CONTEXT);
+      await store.load();
+      const value = { savedAt: new Date().toISOString(), library };
+      if (store.value(libraryId, 'copy').value === undefined) await store.add(libraryId, 'copy', value);
+      else await store.set(libraryId, 'copy', value);
+    } while (backupAgain);
+  } catch (e) {
+    console.warn('Pedal Presets: the session copy was not written', e);
+  } finally {
+    backupBusy = false;
+  }
+}
+async function readSessionCopies(s) {
+  sessionCopies = [];
+  try {
+    const store = s.storage.context(L.BACKUP_CONTEXT);
+    await store.load();
+    const records = (store.records?.value ?? []).map((id) => ({ id, value: store.value(id, 'copy').value }));
+    if (s === session) sessionCopies = L.sessionCopies(records);
+  } catch (e) {
+    console.warn('Pedal Presets: session copies unreadable', e);
+  }
+  if (s === session) copiesRead = true;
+  updateFresh();
+}
+function restoreFrom(copy) {
+  // The copy's items keep their ids; the library keeps its own id (the copy may be someone else's, and two
+  // people's copies under one id would overwrite each other in a shared session).
+  [library] = L.mergeLibraries(library, copy.library);
+  browsing = null;
+  saveLibrary();
+  say(`Put back ${L.libraryWords(copy.library)} from this session's copy.`);
+  render();
+}
+
+// Browsing a session's copy from another library (a shared session, say): the lists show that library for a
+// while, read only, and Keep copies an item into this library. Nothing else reads or writes it: `library`
+// stays this computer's own throughout, and every save writes only that.
+// A session can hold copies from several libraries: they're offered together and Browse steps through them,
+// one library at a time, showing only what that library holds that this one doesn't.
+let browsing = null; // { id, savedAt, whole, library (the items shown), at, total } while browsing
+const shown = () => browsing?.library ?? library;
+// The copies in this session from other libraries that hold something this library doesn't, newest first.
+// After a reset of LUNA's preferences the library is empty and has no id yet, so that's every copy.
+const otherCopies = () => L.offers(sessionCopies, library, libraryId);
+function startBrowsing(copy, at = 0, total = 1) {
+  browsing = { id: copy.id, savedAt: copy.savedAt, whole: copy.library, library: { ...L.emptyLibrary(), ...copy.fresh }, at, total };
+  open = null; saving = null; details = null; renaming = null; confirmDelete = null; editingNotes = null; handling = null;
+  updateFresh();
+  render();
+}
+function stopBrowsing() {
+  browsing = null;
+  open = null; details = null; handling = null;
+  updateFresh();
+  render();
+}
+function keepItem(x, kind) {
+  let added = 0;
+  if (kind === 'preset') [library, added] = L.importPresets(library, [x]);
+  else if (kind === 'board') [library, added] = L.importBoards(library, [x]);
+  else if (kind === 'combo') [library, added] = L.importCombos(library, [x]);
+  else [library, added] = L.importRigs(library, [x]);
+  if (added) saveLibrary();
+  say(added ? `Kept "${x.name}" in your presets.` : `Your presets already have "${x.name}".`);
+  render();
+}
+// The browse bar's own button: with an empty library, put the whole copy back (its items keep their ids and
+// its record of deletions comes too); otherwise keep everything shown that this library doesn't have yet.
+function keepAllShown() {
+  if (!browsing) return;
+  if (L.libraryCount(library) === 0) { restoreFrom({ library: browsing.whole }); return; }
+  const [next, added] = L.keepAll(library, browsing.library);
+  if (added) { library = next; saveLibrary(); }
+  say(added ? `Kept ${plural(added, 'item')} in your presets.` : 'Your presets already have all of these.');
+  render();
+}
+function browseNext() {
+  const list = otherCopies();
+  const i = browsing ? L.nextOffer(list, sessionCopies, browsing.id) : -1;
+  if (i < 0) { stopBrowsing(); say('Your presets have everything this session holds.'); return; }
+  startBrowsing(list[i], i, list.length);
+}
+
+// On connecting: LUNA's preferences hold the library. The first time this install connects, anything
+// only in its own copy (saved before the library moved to LUNA's preferences) is added to them.
+async function loadFromLuna() {
+  const ctx = luna.preferences?.context?.(L.PREFS_CONTEXT);
+  let stored;
+  try {
+    if (!ctx) throw new Error('no preferences in this LUNA');
+    stored = L.libraryFrom(await ctx.get(L.PREFS_KEY));
+  } catch (e) {
+    console.warn('LUNA preferences unreadable; the library stays in this panel only', e);
+    libraryId = localStorage.getItem(L.LIBRARY_ID_KEY) || null;
+    libraryReady = true;
+    updateCount();
+    return;
+  }
+  prefs = ctx;
+  try {
+    const known = await ctx.get(L.LIBRARY_ID_PREF);
+    const local = localStorage.getItem(L.LIBRARY_ID_KEY);
+    if (typeof known === 'string' && known) libraryId = known;
+    else if (local) rememberLibraryId(local);
+    if (await ctx.get(FRESH_HIDDEN_PREF)) freshHidden = true;
+  } catch { /* the id comes when it's first needed */ }
+  const moved = localStorage.getItem(L.MOVED_KEY) === '1';
+  const start = L.startingLibrary(stored, library, moved);
+  library = start.library;
+  keepLocal();
+  if (start.write) await saveToLuna();
+  if (!prefsUnsaved) { try { localStorage.setItem(L.MOVED_KEY, '1'); } catch { /* asked again next time */ } }
+  libraryReady = true;
+  updateCount();
+  render();
 }
 function updateCount() {
   const parts = [];
@@ -48,7 +220,92 @@ function updateCount() {
   if (library.combos.length) parts.push(plural(library.combos.length, 'combo'));
   if (library.rigs.length) parts.push(plural(library.rigs.length, 'Everything preset'));
   $('count').textContent = parts.length ? `${parts.join(', ')} saved` : '';
+  updateFresh();
 }
+
+// An empty library that never deleted anything, with no copy in this session to offer: ask whether
+// presets were expected. Yes says where they may be (updates from 0.1.19 and earlier left them in the
+// earlier install's storage, still on a Mac; since 0.1.21 a reset of LUNA's preferences is what clears
+// them, and the sessions keep copies). No, or Hide, stops asking on this computer; it's kept in LUNA's
+// preferences too, so it asks again after they're reset, when it may matter.
+const FRESH_HIDDEN = 'com.neilsattin.pedal_presets:freshHidden';
+const FRESH_HIDDEN_PREF = 'freshHidden';
+let freshHidden = false;
+try { freshHidden = localStorage.getItem(FRESH_HIDDEN) === '1'; } catch { /* asks */ }
+let freshOpen = false;
+function hideFresh() {
+  freshHidden = true;
+  try { localStorage.setItem(FRESH_HIDDEN, '1'); } catch { /* LUNA's preferences hold it too */ }
+  if (prefs) prefs.set(FRESH_HIDDEN_PREF, true).catch(() => {});
+  updateFresh();
+}
+const RECOVER_URL = 'https://github.com/neiliussattinius/pedal-presets#if-your-presets-vanished-after-an-update';
+const savedOn = (iso) => (Date.parse(iso) ? new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '');
+function updateFresh() {
+  const empty = libraryReady && L.libraryCount(library) === 0;
+  const offers = libraryReady && !browsing ? otherCopies() : [];
+  $('browse').hidden = !browsing;
+  if (browsing) {
+    const left = L.newTo(library, browsing.library);
+    const about = [browsing.total > 1 ? `${browsing.at + 1} of ${browsing.total}` : '', savedOn(browsing.savedAt) && `saved ${savedOn(browsing.savedAt)}`].filter(Boolean).join(', ');
+    const which = about ? ` (${about})` : '';
+    // Next library only while another library here still holds something new to this one.
+    const more = otherCopies().some((c) => c.id !== browsing.id);
+    $('browseText').textContent = empty
+      ? `Showing a library saved in this session${which}: ${L.libraryWords(browsing.library)}. Load any to hear it. If it's yours, put it back; Keep copies one at a time.`
+      : left
+        ? `Showing another library saved in this session${which}: ${L.libraryWords(left)} you don't have. Load any to hear it; Keep copies it into your presets. Your own presets aren't changed.`
+        : more
+          ? `Showing another library saved in this session${which}. Your presets have everything here now.`
+          : 'Your presets now have everything this session holds.';
+    $('browseAll').hidden = !left;
+    $('browseAll').textContent = empty ? 'Put these back' : 'Keep all of these';
+    $('browseNext').hidden = !more;
+  }
+  const guest = !empty && offers.length > 0;
+  $('guest').hidden = !guest;
+  if (guest) {
+    $('guestText').textContent = offers.length === 1
+      ? `This session also holds presets from another Pedal Presets library, ${L.libraryWords(offers[0].fresh)} you don't have.`
+      : `This session also holds presets you don't have from ${offers.length} other Pedal Presets libraries.`;
+  }
+  const restore = empty && offers.length > 0;
+  $('restore').hidden = !restore;
+  if (restore) {
+    const one = offers.length === 1;
+    const when = savedOn(offers[0].savedAt);
+    $('restoreText').textContent = one
+      ? `This session holds a copy of a Pedal Presets library${when ? `, saved ${when}` : ''}: ${L.libraryWords(offers[0].library)}. Your library is empty: if these are yours, put them back.`
+      : `This session holds copies of ${offers.length} Pedal Presets libraries. Your library is empty: if one of them is yours, look through them and put yours back.`;
+    $('restoreDo').hidden = !one;
+    $('restoreBrowse').textContent = one ? 'Browse them first' : 'Browse them';
+  }
+  const ask = empty && copiesRead && !browsing && !offers.length && !library.deleted?.length && !freshHidden;
+  $('fresh').hidden = !ask;
+  if (ask) {
+    const mac = /Mac/i.test(navigator.platform || navigator.userAgent || '');
+    $('freshQ').hidden = freshOpen;
+    $('freshHelp').hidden = !freshOpen;
+    $('freshOld').textContent = mac
+      ? 'Updated from 0.1.19 or earlier? Those versions kept presets in a place where they get stranded by an update to the add-on. But, they should still be on this Mac.'
+      : "Updated from 0.1.19 or earlier? Those versions kept presets in a place where they get stranded by an update to the add-on. On Windows there's no way back to them yet.";
+    $('freshOldBtns').hidden = !mac;
+  }
+}
+const browseOffers = () => { const list = otherCopies(); if (list.length) startBrowsing(list[0], 0, list.length); };
+$('restoreDo').onclick = () => { const c = otherCopies()[0]; if (c) restoreFrom(c); };
+$('restoreBrowse').onclick = browseOffers;
+$('guestDo').onclick = browseOffers;
+$('browseAll').onclick = () => keepAllShown();
+$('browseNext').onclick = () => browseNext();
+$('browseEnd').onclick = () => stopBrowsing();
+$('freshHow').onclick = () => {
+  if (luna?.gui?.openUrl) luna.gui.openUrl(RECOVER_URL).catch(() => say(`Open ${RECOVER_URL} in your browser.`));
+  else say(`Open ${RECOVER_URL} in your browser.`);
+};
+$('freshYes').onclick = () => { freshOpen = true; updateFresh(); };
+$('freshNew').onclick = () => { hideFresh(); say('Press Save on any pedal to keep its settings as a preset.'); };
+$('freshHide').onclick = () => hideFresh();
 
 // What the panel shows, kept across re-renders. A pedal's id is "prefx:1"; a side's boards are
 // "board:prefx"; the amp and cab are "amp:0" and "cab:0", and their combos "combo"; Everything is "everything".
@@ -263,12 +520,13 @@ function toggleList(id) {
 // Shown under the name once the settings have moved off what was last loaded; lit, and opens
 // the four choices (Revert, Update, Save as new, Do nothing).
 function changesButton(id, what, label = 'How to handle unsaved changes?') {
+  if (browsing) { const none = el('span'); none.hidden = true; return none; }
   const b = button(label, () => { handling = handling === id ? null : id; render(); }, `changes ask${handling === id ? ' open' : ''}`);
   b.title = `You've changed ${what} since it was loaded. Click to revert, update it, save as new, or do nothing.`;
   return b;
 }
 
-// "Do nothing" (12/7): leave Paradise and the preset as they are, and stop
+// "Do nothing": leave Paradise and the preset as they are, and stop
 // counting these settings as a change to it. From here they're unsaved settings.
 function doNothing(key) {
   lastLoaded.delete(key);
@@ -278,6 +536,7 @@ function doNothing(key) {
 
 // A button that opens a save box greys out while that box is open.
 function saveOpener(label, id, cls) {
+  if (browsing) { const none = el('span'); none.hidden = true; return none; }
   const b = button(label, () => { saving = id; render(); }, cls);
   if (saving === id) { b.disabled = true; b.title = 'Use the buttons in the box below'; }
   return b;
@@ -323,9 +582,9 @@ function sideSection(side, rig) {
   const id = `board:${side}`;
   const bk = boardKey(side);
   const current = L.captureBoard(slot, side);
-  const boards = L.boardsFor(library, side);
-  const match = L.matchingBoard(library, side, current);
-  const loaded = library.boards.find((b) => b.id === lastLoaded.get(bk));
+  const boards = L.boardsFor(shown(), side);
+  const match = L.matchingBoard(shown(), side, current);
+  const loaded = shown().boards.find((b) => b.id === lastLoaded.get(bk));
   const u = boardUnsaved(side);
   const onUnsaved = !match && u && sameBoard(current, u.data);
   const edited = Boolean(loaded && !match && !onUnsaved);
@@ -452,9 +711,9 @@ function savedCombo() {
 function comboSection(rig) {
   const id = 'combo';
   const current = L.captureCombo(slot);
-  const combos = L.combosFor(library);
-  const match = L.matchingCombo(library, current);
-  const loaded = library.combos.find((c) => c.id === lastLoaded.get(comboKey()));
+  const combos = L.combosFor(shown());
+  const match = L.matchingCombo(shown(), current);
+  const loaded = shown().combos.find((c) => c.id === lastLoaded.get(comboKey()));
   const u = comboUnsaved();
   const onUnsaved = !match && u && sameCombo(current, u.data);
   const edited = Boolean(loaded && !match && !onUnsaved);
@@ -578,9 +837,9 @@ function savedAll() {
 function rigSection() {
   const id = 'everything';
   const current = L.captureRig(slot);
-  const rigs = L.rigsFor(library);
-  const match = L.matchingRig(library, current);
-  const loaded = library.rigs.find((r) => r.id === lastLoaded.get(rigKey()));
+  const rigs = L.rigsFor(shown());
+  const match = L.matchingRig(shown(), current);
+  const loaded = shown().rigs.find((r) => r.id === lastLoaded.get(rigKey()));
   const u = rigUnsaved();
   const onUnsaved = !match && u && sameRig(current, u.data);
   const edited = Boolean(loaded && !match && !onUnsaved);
@@ -716,9 +975,9 @@ function slotCard(s, rig) {
   const id = `${side}:${s.n}`;
   const k = keyFor(side, pedal);
   const current = L.capture(slot, side, pedal);
-  const list = L.presetsFor(library, pedal, side);
-  const match = L.matching(library, pedal, current, side);
-  const loaded = library.presets.find((p) => p.id === lastLoaded.get(k));
+  const list = L.presetsFor(shown(), pedal, side);
+  const match = L.matching(shown(), pedal, current, side);
+  const loaded = shown().presets.find((p) => p.id === lastLoaded.get(k));
   const u = pedalUnsaved(side, pedal);
   const onUnsaved = !match && u && sameValues(current, u.data);
   const edited = Boolean(loaded && !match && !onUnsaved);
@@ -831,6 +1090,13 @@ function pedalSaveBox(s, rig, match) {
 // The delete button on each row, and the confirmation it opens under that row.
 const BIN_ICON = '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4h11M6 4V2.5h4V4M4 4l.7 9.5h6.6L12 4M6.8 6.5v5M9.2 6.5v5"/></svg>';
 function deleteButton(p, kind) {
+  // While browsing another library, the row's own button is Keep (copy it into your presets), not delete.
+  if (browsing) {
+    if (L.hasItem(library, p, kind)) { const had = button('Kept', () => {}, 'keep'); had.disabled = true; had.title = `Your presets have this ${kind}`; return had; }
+    const k = button('Keep', () => keepItem(p, kind), 'keep');
+    k.title = `Copy this ${kind} into your presets`;
+    return k;
+  }
   const b = button('', () => { confirmDelete = confirmDelete === p.id ? null : p.id; details = null; renaming = null; editingNotes = null; render(); }, 'info del');
   b.innerHTML = BIN_ICON;
   b.title = `Delete this ${kind}`;
@@ -853,6 +1119,7 @@ function deleteConfirm(p, kind) {
 
 // Rename, notes, share and delete, for a preset or a board.
 function itemControls(p, rename, shareText) {
+  if (browsing) return el('div', 'hint', 'From another library saved in this session. Keep copies it into your presets.');
   const wrap = el('div');
   const btns = el('div', 'btns');
   if (editingNotes === p.id) {
@@ -956,6 +1223,7 @@ async function loadPedal(s, values, label, presetId, name, keptLine = `What you 
   } finally {
     busy = false;
     quietUntil = Date.now() + 2000;
+    void backupToSession();
     scheduleRender();
   }
 }
@@ -991,6 +1259,7 @@ async function loadBoard(side, slots, label, boardId, name, keptLine = `What you
   } finally {
     busy = false;
     quietUntil = Date.now() + 2000;
+    void backupToSession();
     scheduleRender();
   }
 }
@@ -1023,6 +1292,7 @@ async function loadCombo(combo, label, comboId, name, keptLine = `What you had b
   } finally {
     busy = false;
     quietUntil = Date.now() + 2000;
+    void backupToSession();
     scheduleRender();
   }
 }
@@ -1066,6 +1336,7 @@ async function loadRig(rig, label, rigId, name, keptLine = `What you had before 
   } finally {
     busy = false;
     quietUntil = Date.now() + 2000;
+    void backupToSession();
     scheduleRender();
   }
 }
@@ -1088,41 +1359,41 @@ function stepItems() {
   if (!open || !slot || !L.hasPedalControls(slot)) return null;
   if (open === 'everything') {
     const current = L.captureRig(slot);
-    const match = L.matchingRig(library, current);
+    const match = L.matchingRig(shown(), current);
     const u = rigUnsaved();
     const items = [];
     if (u) items.push({ cur: !match && sameRig(current, u.data), last: false, load: () => loadRig(u.data, 'Everything: unsaved settings', null, 'your unsaved settings', 'What you had before switching back') });
-    for (const r of L.rigsFor(library)) items.push({ cur: match?.id === r.id, last: lastLoaded.get(rigKey()) === r.id, load: () => loadRig(r, `Everything: ${r.name}`, r.id, r.name) });
+    for (const r of L.rigsFor(shown())) items.push({ cur: match?.id === r.id, last: lastLoaded.get(rigKey()) === r.id, load: () => loadRig(r, `Everything: ${r.name}`, r.id, r.name) });
     return items;
   }
   if (open === 'combo') {
     const current = L.captureCombo(slot);
-    const match = L.matchingCombo(library, current);
+    const match = L.matchingCombo(shown(), current);
     const u = comboUnsaved();
     const items = [];
     if (u) items.push({ cur: !match && sameCombo(current, u.data), last: false, load: () => loadCombo(u.data, 'Combo: unsaved combo', null, 'your unsaved combo', 'What you had before switching back') });
-    for (const c of L.combosFor(library)) items.push({ cur: match?.id === c.id, last: lastLoaded.get(comboKey()) === c.id, load: () => loadCombo(c, `Combo: ${c.name}`, c.id, c.name) });
+    for (const c of L.combosFor(shown())) items.push({ cur: match?.id === c.id, last: lastLoaded.get(comboKey()) === c.id, load: () => loadCombo(c, `Combo: ${c.name}`, c.id, c.name) });
     return items;
   }
   if (open.startsWith('board:')) {
     const side = open.slice(6);
     const current = L.captureBoard(slot, side);
-    const match = L.matchingBoard(library, side, current);
+    const match = L.matchingBoard(shown(), side, current);
     const u = boardUnsaved(side);
     const items = [];
     if (u) items.push({ cur: !match && sameBoard(current, u.data), last: false, load: () => loadBoard(side, u.data, 'Pedal Board: unsaved board', null, 'your unsaved board', 'What you had before switching back') });
-    for (const b of L.boardsFor(library, side)) items.push({ cur: match?.id === b.id, last: lastLoaded.get(boardKey(side)) === b.id, load: () => loadBoard(side, b.slots, `Pedal Board: ${b.name}`, b.id, b.name) });
+    for (const b of L.boardsFor(shown(), side)) items.push({ cur: match?.id === b.id, last: lastLoaded.get(boardKey(side)) === b.id, load: () => loadBoard(side, b.slots, `Pedal Board: ${b.name}`, b.id, b.name) });
     return items;
   }
   const s = openSlot();
   if (!s) return null;
   const pedal = s.pedal.key;
   const current = L.capture(slot, s.side, pedal);
-  const match = L.matching(library, pedal, current, s.side);
+  const match = L.matching(shown(), pedal, current, s.side);
   const u = pedalUnsaved(s.side, pedal);
   const items = [];
   if (u) items.push({ cur: !match && sameValues(current, u.data), last: false, load: () => loadPedal(s, u.data, `${undoWord(s.side)}: unsaved settings`, null, 'your unsaved settings', 'What you had before switching back') });
-  for (const p of L.presetsFor(library, pedal, s.side)) items.push({ cur: match?.id === p.id, last: lastLoaded.get(keyFor(s.side, pedal)) === p.id, load: () => loadPedal(s, p.values, `${undoWord(s.side)}: ${p.name}`, p.id, p.name) });
+  for (const p of L.presetsFor(shown(), pedal, s.side)) items.push({ cur: match?.id === p.id, last: lastLoaded.get(keyFor(s.side, pedal)) === p.id, load: () => loadPedal(s, p.values, `${undoWord(s.side)}: ${p.name}`, p.id, p.name) });
   return items;
 }
 
@@ -1355,12 +1626,48 @@ async function bindTrack() {
   await bindSlot(seq);
 }
 
+const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+const within = (p, ms) => Promise.race([p, pause(ms).then(() => { throw new Error(`no answer in ${ms} ms`); })]);
+let sessionSeq = 0;
 async function bindSession() {
+  const seq = ++sessionSeq;
   runAll(sessionOffs);
   session = luna.sessions.current() ?? null;
-  if (!session) { track = null; slot = null; render(); return; }
-  await session.ready();
-  sessionOffs.push(session.focusedTrack.onChange(() => { void bindTrack(); }));
+  browsing = null;
+  copiesRead = !session;
+  if (!session) { track = null; slot = null; sessionCopies = []; updateFresh(); render(); return; }
+  const s = session;
+  track = null; slot = null; paradises = [];
+  updateFresh();
+  render();
+  $('where').textContent = `Opening ${s.name.value ?? 'the session'}...`;
+  // LUNA lists a session as soon as it starts opening it, and a big one takes many seconds to load.
+  // Read before then, the panel could stall and stay blank. So wait while LUNA says it isn't loaded yet,
+  // then read it, and start the read again if it fails or doesn't finish.
+  for (let i = 0; i < 120; i++) {
+    await luna.store.load(`${s.path}/loaded`).catch(() => {});
+    if (seq !== sessionSeq) return;
+    if (s.loaded.value !== false) break;
+    await pause(1000);
+    if (seq !== sessionSeq) return;
+  }
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await within(s.ready(), 45000);
+      break;
+    } catch (e) {
+      if (seq !== sessionSeq) return;
+      console.warn('Pedal Presets: reading the session again', e);
+      try { s.watchRelease?.(); } catch { /* already released */ }
+      s.readyPromise = undefined; // the SDK keeps a failed or stalled read; drop it so ready() reads afresh
+      if (attempt >= 4) { $('where').textContent = `Couldn't read ${s.name.value ?? 'this session'}. Press ↻ to try again.`; return; }
+      await pause(2000);
+      if (seq !== sessionSeq) return;
+    }
+  }
+  if (seq !== sessionSeq) return;
+  void readSessionCopies(s);
+  sessionOffs.push(s.focusedTrack.onChange(() => { void bindTrack(); }));
   await bindTrack();
 }
 
@@ -1375,7 +1682,7 @@ async function connect() {
     try {
       luna = await Luna.connect();
       // Before anything loads: keeps the SDK's copy of the session quick to update. Without it,
-      // taking Paradise off a track froze the panel for minutes in a big session (12/4).
+      // taking Paradise off a track froze the panel for minutes in a big session.
       if (!L.indexStore(luna.store)) console.warn('indexStore: the SDK store is not as expected; left as it is');
       break;
     } catch (e) {
@@ -1383,14 +1690,34 @@ async function connect() {
       await new Promise((r) => setTimeout(r, 1500));
     }
   }
+  await loadFromLuna();
   Luna.bindShortcuts(luna);
   await luna.sessions.ready();
   luna.sessions.focused.onChange(bindSession);
   luna.sessions.items.onChange(bindSession);
   luna.status.onChange(() => {
     if (luna.status.value === 'disconnected') $('where').textContent = 'reconnecting...';
+    if (luna.status.value === 'connected') {
+      if (prefsUnsaved) void saveToLuna();
+      void lookForSession();
+    }
   });
   await bindSession();
+  // A safety net: a session opened while the panel's connection was down, or while LUNA was busy
+  // loading it, can go unnoticed, leaving "No session open" with a session in front of the user.
+  // While the panel shows no session, ask LUNA for the list again every two seconds.
+  setInterval(() => { if (!session) void lookForSession(); }, 2000);
+}
+let looking = false;
+async function lookForSession() {
+  if (looking || !luna || luna.status.value !== 'connected') return;
+  looking = true;
+  try {
+    if (!session) await luna.sessions.items.reload();
+    if ((luna.sessions.current() ?? null) !== session) await bindSession();
+  } catch { /* tried again in two seconds, or at the next reconnect */ } finally {
+    looking = false;
+  }
 }
 
 connect();

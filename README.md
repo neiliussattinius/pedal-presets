@@ -9,24 +9,78 @@ Paradise saves presets for the whole plugin. Pedal Presets saves them for one pe
 in a Big Fuzz you love, save it, and bring it back on any track, whatever amp and other pedals are
 around it. The amp and the cab get presets of their own too, and can be saved together as a combo.
 It can also save a whole pedalboard, one for the pedals before the amp and one for the pedals
-after it, and the whole of Paradise at once, in a preset that loads on Paradise 1 and Paradise 2
-alike.
+after it. Lastly, you can create an "Everything" Preset that saves everything at once - much like
+the native Paradise Presets, but keeping it there in one place for you.
 
-![Pedal Presets in its own window beside Paradise Guitar Studio 2 in LUNA](docs/paradisePedalPresets.png)
+![Pedal Presets docked beside the Timeline in LUNA, next to Paradise Guitar Studio 2's window](docs/paradisePedalPresets.png)
 
 Needs LUNA 3.1.2 or newer and Paradise Guitar Studio (version 1 or 2). Tested on macOS; not yet on
 Windows.
+
+## What it can do
+
+- **Presets for one pedal at a time.** Save a pedal's settings under a name, with a note, and load
+  them on any track, wherever that pedal sits and whatever is around it.
+- **The amp and the cab too.** Amp presets, cab presets (the room around the cab), and combos that
+  keep an amp and a cab together.
+- **Whole pedalboards.** A board for the pedals before the amp and one for the pedals after it.
+- **Everything at once.** The whole of Paradise in one preset, which loads on Paradise 1 and
+  Paradise 2 alike.
+- **Try presets freely.** ↑ and ↓ step through them while you play, each load is one step in
+  LUNA's undo, and settings you never saved are kept at the top of the list.
+- **Knows when you've changed something.** Change a pedal after loading a preset and it offers to
+  revert, update the preset, save a new one, or leave it.
+- **Share them.** Copy presets as text to send in an email or a message. A session you send
+  someone carries a copy of your presets too, and they can keep the ones they want.
+- **Kept safe.** Your presets are kept in LUNA's own preferences, with a backup in each session
+  you use Pedal Presets in.
+
+## What's new in 0.1.21
+
+**Updating from 0.1.19 or earlier? Read this first.** Those versions kept your presets in the
+panel's own storage, and LUNA gives every new install of an Add On fresh, empty storage, an update
+included. So before you update, open **Sharing** at the bottom of the panel, tick everything, copy
+it, and keep the text somewhere safe. After updating, paste it back and press **Add what's
+pasted**. Already updated and your presets are gone? They're still on your Mac: see **If your
+presets vanished after an update**, below.
+
+- **Your presets stay through updates.** They're now kept in LUNA's own preferences on your
+  computer, which updating or reinstalling Pedal Presets doesn't touch. Only resetting LUNA's
+  preferences clears them.
+- **A backup in every session.** Pedal Presets also keeps a copy of your library inside each
+  session you use it in, saved when you save the session. If the panel ever opens empty, open the
+  latest session you've used it in and it offers to put your presets back. Your own library always
+  comes first: a session's copy is only offered when yours is empty.
+- **Presets from a shared session.** When a session someone sends you holds presets you don't
+  have, the panel says so. **Browse them** to load any and hear it, then **Keep** the ones you
+  want, or **Keep all of these**. If several people's presets are in the session, **Next library**
+  goes through them one at a time. Your own presets aren't changed unless you keep something.
+- **A heads-up when the panel is empty.** If Pedal Presets opens with no presets, it asks whether
+  you were expecting some. Say yes and it tells you where they may be and how to bring them back.
+  Say you're new and it shows you how to save your first preset, and doesn't ask again.
+- **A way back for presets lost in an earlier update.** One line pasted into Terminal finds the
+  presets earlier versions left on your Mac and copies them, ready to paste into Sharing. What it
+  does, and how to use it, is under **If your presets vanished after an update**, below.
+- **Switching sessions.** While LUNA opens a session, the panel says "Opening" and the session's
+  name, and waits for it, instead of sometimes stopping at "No session open".
+- **Up to date with LUNA.** Built on UA's latest LUNA Builder SDK.
+
+Earlier versions: see [Releases](https://github.com/neiliussattinius/pedal-presets/releases).
 
 ## Installing
 
 Any one of these:
 
 - Download `Pedal-Presets-<version>.lunaaddon` from the latest release on this page and
-  double-click it.
+  double-click it. Installing over an earlier version asks whether to add or replace: choose
+  replace.
 - In LUNA's Add On showcase, import this repo by its address,
   `https://github.com/neiliussattinius/pedal-presets`. LUNA reads the latest release.
 
 LUNA may need a relaunch before a newly installed Add On shows in its Add Ons menu.
+
+Updating from 0.1.19 or earlier? Copy your presets from Sharing first: see **What's new in
+0.1.21**, above.
 
 ## Opening it
 
@@ -154,11 +208,14 @@ Open **Sharing** at the bottom of the panel, tick the presets, boards, combos an
 presets you want to share, and copy them as text to paste into an email or a message. To add presets someone sent you,
 paste their text into the box and press **Add what's pasted**.
 
-**Where your presets are kept**
+**A session from someone else**
 
-In LUNA on this computer, in the Add On's own storage, not in the session: they're there in every
-session. They stay through updates of Pedal Presets. To keep a copy somewhere else, select
-everything in Sharing and save the copied text.
+A session someone sends you may hold a copy of their Pedal Presets library (see below), or several
+if more than one person has worked on it. When any of them has presets you don't, the panel says
+so, and **Browse them** shows just those presets in place of yours for a while, one library at a
+time: load any to hear it, press **Keep** on one to copy it into your presets, or **Keep all of
+these**. **Next library** moves on to the next one, and **Back to my presets** ends it. Your own
+presets aren't changed by any of it.
 
 **After an update**
 
@@ -166,6 +223,89 @@ LUNA keeps the panel loaded while it's hidden, so after installing a new version
 the top right of the panel (or relaunch LUNA). The version number is beside the title.
 
 Reports and ideas are welcome in Issues.
+
+## Where your presets are kept
+
+Pedal Presets keeps your presets in LUNA's own preferences on this computer, not in a session, so
+they're there in every session and they stay through updates of Pedal Presets. (Up to 0.1.19 they
+were kept in the panel's own storage, which an update empties; see below.)
+
+Anything that resets or deletes LUNA's preferences takes them with it, so it's worth backing them
+up every so often: open **Sharing**, tick everything, copy it, and save the text somewhere safe, in
+a note or a file. To bring them back, paste that text into Sharing and press **Add what's pasted**.
+
+Pedal Presets also keeps a second backup inside each session you use it in, saved with the session
+when you save it. If the panel ever opens empty (after LUNA's preferences are reset, say), open the
+latest session you've used it in and it offers to put them back. (If the session holds copies from
+more than one person, browse them and press **Put these back** on yours.) Your library in LUNA's
+preferences always comes first: a session's copy is only offered when that is empty.
+
+Because that copy travels with the session, sending someone a session also sends them your
+presets. When they open it, their panel offers to browse them and keep the ones they want (see
+**A session from someone else** above). Nothing changes in their library unless they keep something,
+and nothing they do changes yours.
+
+## If your presets vanished after an update
+
+Pedal Presets 0.1.19 and earlier kept your presets in the panel's own storage, and LUNA gives each
+new install of an Add On fresh, empty storage, an update included. So updating Pedal Presets, or
+reinstalling it, could open it with an empty library. Your presets weren't deleted: they're still on
+your Mac, in the storage the earlier install used. A short script brings them back.
+
+**What the script does, before you decide to use it**
+
+- It reads two kinds of file. The first is the storage LUNA keeps for each install of Pedal
+  Presets, in `~/Library/WebKit/com.uaudio.luna` (it checks the label on each storage folder there
+  to find Pedal Presets' own). The second is Pedal Presets' file in LUNA's preferences,
+  `com.neilsattin.pedal_presets_prefs.json`. It looks for that file in LUNA's preferences folder,
+  in a renamed copy of that folder, in the Trash, and anywhere Spotlight has seen a file of that
+  name. It doesn't read your sessions, other Add Ons' storage, or anything else.
+- It copies what it finds to a temporary folder, reads the copies there, and deletes that folder
+  when it's done. It doesn't change, move or delete any of LUNA's files.
+- It puts the libraries it finds together. Where there's more than one copy of a preset, board,
+  combo or Everything preset, it keeps the one you changed last, and it leaves out anything you
+  deleted (something deleted in 0.1.19 or earlier may come back, since those versions didn't keep
+  a note of it).
+- The one thing it changes is your clipboard, which ends up holding your presets as text, the
+  same text Sharing copies. It sends nothing anywhere, needs no password and installs nothing.
+- It uses only what comes with macOS. It's about 140 lines, and you can read every one of them
+  here: [tools/recover-library.sh](https://github.com/neiliussattinius/pedal-presets/blob/main/tools/recover-library.sh).
+
+**To get them back**
+
+1. Open Terminal (in Applications, Utilities).
+2. Paste this line and press Return:
+
+   ```
+   curl -fsSL https://raw.githubusercontent.com/neiliussattinius/pedal-presets/main/tools/recover-library.sh | zsh
+   ```
+
+   The first part downloads the script from this repository, and `| zsh` runs it. It tells you
+   what it found, such as "Found 2 Pedal Presets libraries: 21 presets, 5 boards, 2 combos,
+   1 Everything preset", and that it copied them.
+3. In Pedal Presets, open **Sharing** at the bottom, paste into the box and press **Add what's
+   pasted**. Anything you already have is skipped.
+
+Rather look at the script on your own Mac before it runs? Download it, open it in TextEdit, and
+run it when you're ready, one line at a time:
+
+```
+curl -fsSL https://raw.githubusercontent.com/neiliussattinius/pedal-presets/main/tools/recover-library.sh -o ~/recover-library.sh
+open -e ~/recover-library.sh
+zsh ~/recover-library.sh
+```
+
+You can delete `recover-library.sh` from your home folder afterwards.
+
+If it says "No Pedal Presets storage found on this Mac", there's nothing left from an earlier
+version on this Mac. If you used Pedal Presets on another Mac, try it there.
+
+Newer versions keep your presets in LUNA's own preferences, so updates no longer empty the library.
+Resetting LUNA's preferences (deleting LUNA's "workspace" folder, which support sometimes suggests)
+removes that copy, and can leave the panel empty again. Then first open a session you've used
+Pedal Presets in: it offers the copy saved with that session. If none does, the same steps above
+bring your presets back, since Pedal Presets also keeps a copy where that reset doesn't reach. These steps are for a Mac; if you lost
+presets on Windows, say so in Issues.
 
 ## Developing
 

@@ -4,6 +4,7 @@
   <meta charset="UTF-8">
   <title>Pedal Presets</title>
   <style>
+    [hidden] { display: none !important; }
     :root { color-scheme: dark; --accent: #F7C449; --bg: #161616; --card: #202020; --line: #2e2e2e; --dim: #8a8a8a; }
     * { box-sizing: border-box; }
     body { margin: 0; background: var(--bg); color: #ddd; font: 13px -apple-system, Helvetica, sans-serif; display: flex; flex-direction: column; height: 100vh; }
@@ -76,6 +77,12 @@
     .confirm { margin: 2px 0 6px 6px; padding: 6px 8px; border: 1px solid #6b3a33; border-radius: 4px; background: #2a1d1b; color: #f0c8c0; font-size: 12px; }
     .confirm .btns { display: flex; gap: 6px; margin-top: 6px; }
     .empty-list { color: var(--dim); padding: 4px 2px; }
+    .fresh { margin: 6px 0 2px; padding: 6px 8px; border: 1px solid #5a4a2a; border-radius: 4px; background: #2a2418; color: #e8d6b0; font-size: 12px; }
+    .fresh .btns { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+    .fresh p { margin: 8px 0 0; }
+    .fresh.quiet { border-color: var(--line); background: #1f1f1f; color: #bbb; }
+    .fresh.browsing { border-color: #3d5a7a; background: #18222d; color: #cfe0f2; }
+    button.keep { padding: 2px 8px; font-size: 12px; }
     #msg { min-height: 16px; color: var(--accent); font-size: 12px; padding: 0 2px; overflow-wrap: anywhere; }
     .nline.lacks { color: #d9a35b; }
     footer { border-top: 1px solid var(--line); padding: 6px 8px 8px; background: #1b1b1b; }
@@ -94,6 +101,32 @@
     <div class="title">Pedal Presets <span id="ver"></span><button id="reload" title="Reload this panel (after an update)">↻</button></div>
     <div class="where" id="where">connecting...</div>
     <select id="which" hidden></select>
+    <div id="browse" class="fresh browsing" hidden>
+      <span id="browseText"></span>
+      <div class="btns"><button id="browseAll">Keep all of these</button><button id="browseNext">Next library</button><button id="browseEnd">Back to my presets</button></div>
+    </div>
+    <div id="guest" class="fresh quiet" hidden>
+      <span id="guestText"></span>
+      <div class="btns"><button id="guestDo">Browse them</button></div>
+    </div>
+    <div id="restore" class="fresh" hidden>
+      <span id="restoreText"></span>
+      <div class="btns"><button id="restoreDo">Put them back</button><button id="restoreBrowse">Browse them first</button></div>
+    </div>
+    <div id="fresh" class="fresh" hidden>
+      <div>Expecting presets here?</div>
+      <div class="btns" id="freshQ"><button id="freshYes">Yes</button><button id="freshNew">No, I'm new here</button></div>
+      <div id="freshHelp" hidden>
+        <p id="freshOld"></p>
+        <div class="btns" id="freshOldBtns"><button id="freshHow">Show me how to get them back</button></div>
+        <p>Since 0.1.21 they're kept in LUNA's preferences, so only resetting LUNA preferences clears
+          your presets. However, we keep a copy in each session where you've used this add-on - so open
+          your latest session and this panel gives you options to restore them.</p>
+        <p>Have a copy of them laying around from the 'Sharing' section? Just paste that text back into
+          Sharing, and you can restore your own presets.</p>
+        <div class="btns"><button id="freshHide">Hide this</button></div>
+      </div>
+    </div>
   </header>
   <main id="rig"></main>
   <footer>
